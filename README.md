@@ -21,7 +21,7 @@
   <a href="#modules">Modules</a> ·
   <a href="#tui-controls">Controls</a> ·
   <a href="#build-from-source">Build</a> ·
-  <a href="#license">License</a> ·
+  <a href="LICENSE">License</a> ·
   <a href="https://github.com/x0arch/sonde/issues">Issues</a>
 </p>
 
