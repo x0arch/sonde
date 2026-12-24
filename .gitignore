@@ -1,0 +1,6 @@
+/sonde
+/sonde.exe
+/dist/
+*.test
+*.exe
+*.out

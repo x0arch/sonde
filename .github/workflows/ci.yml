@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} (Go ${{ matrix.go }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        go: ["1.24"]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test (Unix with -race)
+        if: runner.os != 'Windows'
+        run: go test -race -v ./...
+
+      - name: Test (Windows)
+        if: runner.os == 'Windows'
+        run: go test -v ./...
+
+      - name: Build static binary
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            go build -trimpath -ldflags="-s -w" -o sonde.exe .
+          else
+            go build -trimpath -ldflags="-s -w" -o sonde .
+          fi
+        shell: bash

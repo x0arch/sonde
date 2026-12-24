@@ -1,0 +1,81 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Verify VERSION matches tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          VER="$(tr -d '[:space:]' < VERSION)"
+          if [ "$TAG" != "$VER" ]; then
+            echo "Tag version ($TAG) does not match VERSION ($VER)" >&2
+            exit 1
+          fi
+
+      - name: Build release archives
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p dist
+          TARGETS=(
+            "linux/amd64"
+            "linux/arm64"
+            "darwin/amd64"
+            "darwin/arm64"
+            "freebsd/amd64"
+            "windows/amd64"
+            "windows/arm64"
+          )
+
+          for target in "${TARGETS[@]}"; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            BIN="sonde"
+            if [ "$GOOS" = "windows" ]; then
+              BIN="sonde.exe"
+            fi
+            STAGE="dist/stage-${GOOS}-${GOARCH}"
+            mkdir -p "$STAGE"
+            echo "Building ${GOOS}/${GOARCH}..."
+            GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o "${STAGE}/${BIN}" .
+            cp README.md LICENSE VERSION "$STAGE/"
+
+            if [ "$GOOS" = "windows" ]; then
+              (cd "$STAGE" && zip -q "../sonde-${GOOS}-${GOARCH}.zip" "$BIN" README.md LICENSE VERSION)
+            else
+              tar -C "$STAGE" -czf "dist/sonde-${GOOS}-${GOARCH}.tar.gz" "$BIN" README.md LICENSE VERSION
+            fi
+            rm -rf "$STAGE"
+          done
+
+          (cd dist && sha256sum sonde-*.tar.gz sonde-*.zip > SHA256SUMS.txt)
+          ls -lh dist
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/sonde-*.tar.gz
+            dist/sonde-*.zip
+            dist/SHA256SUMS.txt
+          generate_release_notes: true

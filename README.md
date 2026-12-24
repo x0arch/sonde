@@ -1,0 +1,356 @@
+<h1 align="center">Sonde</h1>
+
+<p align="center">
+  Monochrome OSINT, forensics, and perimeter audit station in a single static binary.<br>
+  Linux · macOS · Windows · FreeBSD · Fail-closed SOCKS5h/Tor contour
+</p>
+
+<p align="center">
+  <a href="https://github.com/x0arch/sonde/releases/latest/download/sonde-linux-amd64.tar.gz">Linux x64</a> ·
+  <a href="https://github.com/x0arch/sonde/releases/latest/download/sonde-linux-arm64.tar.gz">Linux ARM64</a> ·
+  <a href="https://github.com/x0arch/sonde/releases/latest/download/sonde-darwin-arm64.tar.gz">macOS Apple Silicon</a> ·
+  <a href="https://github.com/x0arch/sonde/releases/latest/download/sonde-darwin-amd64.tar.gz">macOS Intel</a> ·
+  <a href="https://github.com/x0arch/sonde/releases/latest/download/sonde-windows-amd64.zip">Windows x64</a> ·
+  <a href="https://github.com/x0arch/sonde/releases/latest/download/sonde-windows-arm64.zip">Windows ARM64</a> ·
+  <a href="https://github.com/x0arch/sonde/releases/latest">All downloads</a>
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#tor-and-proxy-setup">Tor &amp; proxy</a> ·
+  <a href="#modules">Modules</a> ·
+  <a href="#tui-controls">Controls</a> ·
+  <a href="#build-from-source">Build</a> ·
+  <a href="#license">License</a> ·
+  <a href="https://github.com/x0arch/sonde/issues">Issues</a>
+</p>
+
+> [!IMPORTANT]
+> Sonde is intended strictly for authorized security audits, defensive analysis, and open-source intelligence (OSINT). By default, network modules enforce a **fail-closed** anonymity guard and refuse direct clearnet egress without an active SOCKS5h/Tor/HTTP proxy unless `--direct` is explicitly passed. Provided as-is with zero warranties.
+
+![Sonde interactive TUI home screen](docs/screenshots/home.png)
+
+![Sonde site audit report](docs/screenshots/report.png)
+
+## Quick start
+
+Launch the fullscreen monochrome interactive terminal UI:
+
+```sh
+sonde
+```
+
+Run auto-detected CLI audits directly (module is inferred from the target):
+
+```sh
+sonde example.com
+sonde 1.1.1.1
+sonde @torvalds
+sonde "+1 800 555-0199"
+sonde CVE-2024-3094
+```
+
+Target a specific module or emit structured JSON to stdout for scripting:
+
+```sh
+sonde --tor nick torvalds
+sonde site example.com --json - | jq '.tls'
+sonde opsec
+```
+
+Zero external runtime dependencies, zero CGO, single static binary (~8–10 MB).
+
+## Install
+
+### Linux (x86_64 / ARM64)
+
+```sh
+curl -fsSLO https://github.com/x0arch/sonde/releases/latest/download/sonde-linux-amd64.tar.gz
+tar -xzf sonde-linux-amd64.tar.gz
+sudo install -m 0755 sonde /usr/local/bin/sonde
+```
+
+For ARM64, replace `amd64` with `arm64`.
+
+### macOS (Apple Silicon / Intel)
+
+```sh
+# Apple Silicon (M1–M4)
+curl -fsSLO https://github.com/x0arch/sonde/releases/latest/download/sonde-darwin-arm64.tar.gz
+tar -xzf sonde-darwin-arm64.tar.gz
+sudo install -m 0755 sonde /usr/local/bin/sonde
+```
+
+For Intel Macs, replace `arm64` with `amd64`. If Gatekeeper blocks an unsigned archive downloaded via browser, run `xattr -d com.apple.quarantine /usr/local/bin/sonde`.
+
+### Windows (PowerShell, x64 / ARM64)
+
+```powershell
+Invoke-WebRequest https://github.com/x0arch/sonde/releases/latest/download/sonde-windows-amd64.zip -OutFile sonde.zip
+Expand-Archive sonde.zip -DestinationPath "$env:LOCALAPPDATA\sonde" -Force
+```
+
+Add `$env:LOCALAPPDATA\sonde` to your user `PATH`. Windows Terminal (`WT_SESSION`) renders full UTF-8 and ANSI monochrome styling automatically; legacy consoles without VT support automatically fall back to plain text unless `--color` is passed.
+
+### FreeBSD (x86_64)
+
+```sh
+fetch https://github.com/x0arch/sonde/releases/latest/download/sonde-freebsd-amd64.tar.gz
+tar -xzf sonde-freebsd-amd64.tar.gz
+sudo install -m 0755 sonde /usr/local/bin/sonde
+```
+
+### Go install
+
+```sh
+go install github.com/x0arch/sonde@latest
+```
+
+To compile with custom flags or target another platform, see [Build from source](#build-from-source).
+
+## Tor and proxy setup
+
+### How fail-closed OPSEC works
+
+Every network module in Sonde routes traffic through a proxy tunnel and refuses to leak your real IP when no tunnel is available:
+
+- **Remote DNS (`SOCKS5h`, `ATYP=0x03`)**: hostnames are sent directly to the proxy inside the SOCKS5 CONNECT request so DNS resolution happens remotely on the exit node — zero local UDP/53 leaks. Any `socks5://` or `socks://` URL is automatically upgraded to `socks5h://`.
+- **Tunnel auto-discovery order**:
+  1. `--tor` (checks `127.0.0.1:9050` Tor daemon, then `127.0.0.1:9150` Tor Browser)
+  2. `-x` / `--proxy URL` (explicit `socks5h://`, `http://`, or `https://` tunnel)
+  3. Environment variables in order: `ALL_PROXY`, `all_proxy`, `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`, `http_proxy`
+  4. Loopback SOCKS5 probes on `127.0.0.1`: `9050` (Tor daemon), `9150` (Tor Browser), `7897` (Mihomo/Clash mixed), `7890` (Clash), `10808` (Xray/v2ray), `2080` (sing-box/nekoray), `1080` (generic SOCKS5)
+  5. If none responds, Sonde exits with an error unless `--direct` is explicitly set.
+- **Offline-only modules (`phone`, `token`, `file`)**: never open a socket and work with zero network access or tunnel.
+- **Password privacy (`pass`)**: uses the Have I Been Pwned **k-Anonymity** range API with `Add-Padding: true`. Only the first 5 hex characters of the password's SHA-1 hash leave the machine; padded `:0` decoy rows are filtered out locally.
+
+### Tor on Linux
+
+Install and start the local Tor daemon (listens on `127.0.0.1:9050`):
+
+```sh
+# Arch Linux
+sudo pacman -S tor
+
+# Debian / Ubuntu
+sudo apt update && sudo apt install -y tor
+
+# Fedora
+sudo dnf install -y tor
+
+# Enable and start
+sudo systemctl enable --now tor
+```
+
+Verify the SOCKS5h tunnel, exit IP, and DoH reachability:
+
+```sh
+sonde opsec
+```
+
+### Tor on macOS
+
+Using Homebrew (`127.0.0.1:9050`):
+
+```sh
+brew install tor
+brew services start tor
+sonde opsec
+```
+
+Alternatively, open **Tor Browser** and keep it running — Sonde automatically detects its SOCKS5 listener on `127.0.0.1:9150`.
+
+### Tor on Windows
+
+- **Easiest**: install and launch **Tor Browser**; keep it open so Sonde picks up `127.0.0.1:9150`.
+- **Headless daemon**: install via Scoop or the Tor Expert Bundle and run on port `9050`:
+
+```powershell
+scoop install tor
+tor --SocksPort 9050
+```
+
+Then verify in another terminal with `sonde opsec`.
+
+### Practical usage examples
+
+```sh
+# Require local Tor explicitly (9050 or 9150)
+sonde --tor nick torvalds
+
+# Route through a custom SOCKS5h or HTTP proxy
+sonde -x socks5h://127.0.0.1:9050 site example.com
+sonde -x http://user:pass@127.0.0.1:8080 ip 1.1.1.1
+
+# Configure via standard environment variable
+ALL_PROXY=socks5h://127.0.0.1:1080 sonde ip me
+
+# Audit directly from a dedicated VPS or system-level VPN
+sonde --direct site example.com
+```
+
+Inside the TUI, press `Ctrl+T` at any time to cycle the active contour between detected proxy, Tor (`9050`/`9150`), and direct egress (`--direct`).
+
+### How CLI username OSINT tools work
+
+Tools such as Sherlock, Maigret, and Sonde's `nick` module probe public profile URLs across hundreds of platforms concurrently over HTTP/HTTPS, then filter results using **Soft-404 canary checks** (comparing real responses against nonexistent random handles and platform-specific error markers), HTTP status codes, and extracted `<title>` / bio / API metadata.
+
+Because platforms aggressively change markup or deploy rate limits and WAF/bot challenges:
+
+- A **match** is a lead worth verifying, not proof of identity — common handles collide across unrelated people, so inspect cross-platform correlation signals (shared name, location, avatar, links).
+- A **missing** or **blocked** result may reflect a WAF challenge, CAPTCHA, or Tor exit-node throttling rather than a nonexistent account.
+
+## Modules
+
+Sonde ships 14 built-in modules accessible by short key inside the TUI or by name on the CLI:
+
+| Key / CLI | Module | What it inspects | Network mode |
+| :--- | :--- | :--- | :--- |
+| `[1]` `site` | Web perimeter audit | DNS/DoH, RDAP, TLS/X.509, Certificate Transparency subdomains, WAF/CDN, endpoints, JS bundles, OWASP headers | Proxied (fail-closed) |
+| `[2]` `ip` | Network & antifraud intel | BGP/RPKI, PeeringDB, 7 GeoIP feeds, 12 DNSBL lists, Shodan InternetDB, threat feeds, direct TLS/HTTP/SSH probe (`--passive` disables) | Proxied (fail-closed) |
+| `[3]` `nick` | Username OSINT | 220+ platforms, Soft-404 filtering, bio/date extraction, cross-platform correlation graph | Proxied (fail-closed) |
+| `[4]` `email` | Email OSINT | Service bindings, Gravatar, OpenPGP/Proton keys, GitHub commit links, breach & relay checks | Proxied (fail-closed) |
+| `[5]` `git` | GitHub / GitLab recon | Profile/repo metadata, commit emails, `.keys`/`.gpg`, `.patch` timezone & sleep-window estimation | Proxied (fail-closed) |
+| `[6]` `wallet` | Crypto wallet & AML | BTC, ETH, TON, TRON, SOL balances, account age, tokens, OFAC/mixer/scam labels | Proxied (fail-closed) |
+| `[7]` `phone` | Phone number breakdown | E.164 parsing, country, carrier & DEF/ABC region tables, `+888` anonymous numbers, OSINT dorks | Offline only |
+| `[8]` `pass` | Password breach audit | Have I Been Pwned k-Anonymity check (5-hex SHA-1 prefix + `Add-Padding: true`), entropy & keyboard walks | Proxied (k-Anonymity) |
+| `[9]` `token` | Token & key decoder | JWT (`alg:none` alerts), AWS `AKIA` → Account ID, Discord snowflake → date, GitHub CRC32, Telegram, SSH & PEM | Offline only |
+| `[b]` `bin` | Bank card BIN lookup | First 6–8 digits: card network, issuer bank, country, debit/credit/prepaid/virtual risk hints, Luhn check | Proxied (fail-closed) |
+| `[i]` `ioc` | Threat intelligence | CVEs (CVSS, EPSS, CISA KEV), malware hashes (MalwareBazaar / NSRL), BGP ASNs, MAC OUI vendors | Proxied (fail-closed) |
+| `[f]` `file` | File forensics | Hashes, Shannon entropy, ELF / PE / Mach-O (single & universal fat) headers/imports/sections, PDF/EXIF/OOXML metadata, embedded URLs/IPs/secrets | Offline only |
+| `[o]` `opsec` | Operator self-check | Local SOCKS5h/Tor listeners, exit IP & ASN, DoH reachability, OS vs exit timezone mismatch, API-key env warnings | Proxied / local probes |
+| `[0]` `auto` | Auto-detector | Classifies the target or IOC automatically and dispatches the matching module | Depends on target |
+
+### Pivots, history, and dossier export
+
+- **Cross-module pivots (`p`)**: after any report renders, Sonde extracts actionable indicators (domains, IPs, emails, handles, hashes, ASNs). Press `p` to jump straight into a follow-up scan on any pivot.
+- **Session history (`h`)**: every completed report in the current session stays browsable via `h` (from the report viewer or by typing `h` on the home prompt).
+- **Export (`s` / `S`)**: press `s` to save the current report or `S` to save the full session dossier as both `.txt` and `.json` (`0600` permissions). Output files are named `sonde_<module>_<timestamp>.txt/.json` and `sonde_dossier_<timestamp>.txt/.json` inside the resolved export directory (`$SONDE_EXPORT_DIR` → `$XDG_DOWNLOAD_DIR` → `user-dirs.dirs` → existing `~/Downloads` or `~/downloads` → `.`).
+
+## TUI controls
+
+<details open>
+<summary><b>Home screen</b></summary>
+
+| Key / Input | Action |
+| :--- | :--- |
+| Module key (`1`–`9`, `0`, `b`, `i`, `f`, `o`) or name + `Enter` | Open the selected module |
+| Any target (domain, IP, `@nick`, email, wallet, CVE, file path) + `Enter` | Auto-detect and launch the matching module immediately |
+| `h` / `history` / `dossier` + `Enter` | Open session history |
+| `q` / `quit` / `exit` + `Enter` | Exit Sonde |
+| `Esc` | Clear prompt, or exit if empty |
+| `Left` / `Right` / `Home` / `End` / `Ctrl+U` / `Ctrl+W` | Edit input buffer |
+
+</details>
+
+<details open>
+<summary><b>Module input &amp; report viewer</b></summary>
+
+| Key | Action |
+| :--- | :--- |
+| `Tab` / `Shift+Tab` | Toggle focus between target input and report viewer |
+| `Up` / `Down` or `k` / `j` | Scroll report (or move cursor in pivots / history) |
+| `PgUp` / `PgDn` / `Space` | Scroll one page |
+| `Home` / `g` and `End` / `G` | Jump to top or bottom of report |
+| `/` then `Enter` | Search within the rendered report (`Esc` cancels) |
+| `n` | Jump to next search match |
+| `p` | Open extracted cross-module pivots (`Enter` runs pivot, `p`/`q`/`Esc` closes) |
+| `h` | Open session history (`Enter` opens report, `h`/`q`/`Esc` closes) |
+| `s` | Save current report (`.txt` + `.json`) |
+| `S` | Save full session dossier (`.txt` + `.json`) |
+| `i` or `Enter` | Focus the target input line |
+| `m` or `Esc` | Return to the home screen (or cancel an active scan) |
+| `q` | Quit Sonde (when focused on report viewer) |
+
+</details>
+
+<details open>
+<summary><b>Global shortcuts</b></summary>
+
+| Key | Action |
+| :--- | :--- |
+| `Ctrl+T` | Cycle tunnel contour (detected proxy → Tor → `--direct`) |
+| `Ctrl+R` | Toggle password masking in the `pass` module |
+| `Ctrl+C` | Cancel the running scan, or exit when idle |
+| `Ctrl+D` | Exit Sonde immediately |
+
+</details>
+
+## CLI flags and environment variables
+
+### Flags
+
+```text
+Anonymity guard (fail-closed OPSEC by default for network modules):
+  -x, --proxy URL          Explicit proxy tunnel (socks5h://127.0.0.1:9050, http://...)
+      --tor                Require an active local Tor node (127.0.0.1:9050 / 9150)
+      --direct             Allow direct connection from real IP (without proxy tunnel)
+      --no-exit-check      Skip initial exit IP verification in the site module
+
+Module and export options:
+      --tui                Force interactive TUI mode
+      --self               Check your current external IP (ip module)
+  -f, --file FILE          Batch-check targets from a file (one per line)
+  -6, --ipv6               Prefer IPv6 (AAAA) when resolving domains in the ip module
+      --passive            100% passive mode in the ip module (no direct TLS/HTTP/SSH probe)
+  -p, --port PORT          Direct TLS probe port in the ip module (default: 443)
+      --max-subdomains N   Limit displayed subdomains in site (default: 50, 0 = all)
+      --max-domains N      Limit reverse DNS domains in ip (default: 25, 0 = all)
+      --no-ct              Disable Certificate Transparency queries in site
+      --no-sub-probe       Disable subdomain liveness probing in site
+      --raw-headers        Show full raw HTTP headers table in site
+      --no-clear           Do not clear the terminal after the progress screen finishes
+  -t, --timeout SEC        Network operation timeout in seconds (default: 9)
+      --json FILE          Save structured JSON report ('-' writes raw JSON to stdout)
+  -o, --out FILE           Save plain-text report to a file
+      --color              Enable ANSI color accents instead of strict monochrome
+      --no-color           Disable all ANSI formatting (plain ASCII/Unicode text)
+  -v, --version            Show version and platform
+  -h, --help               Show this help message
+```
+
+### Environment variables
+
+| Variable | Purpose |
+| :--- | :--- |
+| `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY` (and lowercase variants) | Fallback proxy URLs checked in order before loopback port probing |
+| `SONDE_EXPORT_DIR` | Override directory for `s` / `S` TUI report exports (created with `0700` if missing) |
+| `XDG_DOWNLOAD_DIR` | Secondary export directory fallback (used only if it already exists) |
+| `XDG_CONFIG_HOME` | Location of `user-dirs.dirs` when resolving the system download directory |
+| `ABUSEIPDB_API_KEY` | Optional AbuseIPDB lookup in the `ip` module (`opsec` warns when set, since API keys correlate requests) |
+| `GITHUB_TOKEN` | Checked by `opsec` to warn if a personal GitHub token is present in the environment |
+| `NO_COLOR` | Any non-empty value disables ANSI formatting by default |
+| `COLUMNS` | Override detected terminal column width for CLI output |
+| `TZ` | Timezone hint checked first during system timezone detection |
+
+## Build from source
+
+Requires **Go 1.24+** (standard library only — zero external modules).
+
+```sh
+git clone https://github.com/x0arch/sonde.git
+cd sonde
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o sonde .
+```
+
+Run the test suite with the race detector:
+
+```sh
+go test -race -v ./...
+```
+
+Cross-compile static binaries for all supported platforms:
+
+```sh
+CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/sonde-linux-amd64 .
+CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/sonde-linux-arm64 .
+CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/sonde-darwin-arm64 .
+CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/sonde-darwin-amd64 .
+CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/sonde-freebsd-amd64 .
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/sonde-windows-amd64.exe .
+CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/sonde-windows-arm64.exe .
+```
+
+## License
+
+[MIT](LICENSE)
