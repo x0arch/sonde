@@ -278,14 +278,20 @@ func TestResolveExportDirXDGAndEnv(t *testing.T) {
 }
 
 func TestFailClosedOPSECGuard(t *testing.T) {
-	// Unreachable explicit proxy must fail closed with AnonymityError.
-	proxy, err := ResolveAnonymityTunnel(false, "socks5h://127.0.0.1:1", false)
+	// Unreachable explicit proxy must fail closed even when strict=false.
+	proxy, err := ResolveAnonymityTunnel(false, "socks5h://127.0.0.1:1", false, false)
 	if err == nil || proxy != nil {
 		t.Fatalf("expected fail-closed error for unreachable proxy, got proxy=%v err=%v", proxy, err)
 	}
 	var ae *AnonymityError
 	if !errors.As(err, &ae) {
 		t.Fatalf("expected *AnonymityError, got %T: %v", err, err)
+	}
+
+	// Explicit --direct always returns (nil, nil) without failing.
+	dp, derr := ResolveAnonymityTunnel(false, "", true, true)
+	if derr != nil || dp != nil {
+		t.Fatalf("expected direct (nil, nil), got proxy=%v err=%v", dp, derr)
 	}
 
 	// ResolveTorProxy must either find an active Tor SOCKS5 port or fail closed (never nil, nil).
@@ -295,6 +301,39 @@ func TestFailClosedOPSECGuard(t *testing.T) {
 	}
 	if torErr != nil && !errors.As(torErr, &ae) {
 		t.Fatalf("expected *AnonymityError from ResolveTorProxy, got %T: %v", torErr, torErr)
+	}
+
+	// Strict mode flag and SONDE_STRICT env parsing.
+	t.Setenv("SONDE_STRICT", "")
+	if cfg, err := parseCLI([]string{"--strict", "example.com"}); err != nil || !cfg.Strict {
+		t.Fatalf("expected --strict to set Strict=true, got %+v err=%v", cfg, err)
+	}
+	if cfg, err := parseCLI([]string{"--fail-closed", "example.com"}); err != nil || !cfg.Strict {
+		t.Fatalf("expected --fail-closed to set Strict=true, got %+v err=%v", cfg, err)
+	}
+	t.Setenv("SONDE_STRICT", "1")
+	if cfg, err := parseCLI([]string{"example.com"}); err != nil || !cfg.Strict {
+		t.Fatalf("expected SONDE_STRICT=1 to set Strict=true, got %+v err=%v", cfg, err)
+	}
+
+	// Clear proxy env vars so strict-mode auto-discovery fallback is verified deterministically when no local port is open.
+	for _, k := range []string{"ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+		t.Setenv(k, "")
+	}
+	hasLocalProxy := false
+	for _, cand := range commonLocalSocksPorts {
+		if ProbeSOCKS5Port("127.0.0.1", cand.Port, 150*time.Millisecond) {
+			hasLocalProxy = true
+			break
+		}
+	}
+	if !hasLocalProxy {
+		if sp, serr := ResolveAnonymityTunnel(false, "", false, true); serr == nil || sp != nil || !errors.As(serr, &ae) {
+			t.Fatalf("expected strict AnonymityError with no local proxy, got proxy=%v err=%v", sp, serr)
+		}
+		if ap, aerr := ResolveAnonymityTunnel(false, "", false, false); aerr != nil || ap != nil {
+			t.Fatalf("expected default direct fallback (nil, nil) with no local proxy, got proxy=%v err=%v", ap, aerr)
+		}
 	}
 }
 

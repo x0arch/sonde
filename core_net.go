@@ -188,8 +188,10 @@ func ResolveTorProxy() (*ProxyConfig, error) {
 }
 
 // ResolveAnonymityTunnel finds an active SOCKS5h/Tor tunnel.
-// If allowDirect == false and no tunnel is available, it returns an error (fail-closed OPSEC).
-func ResolveAnonymityTunnel(forceTor bool, explicitProxy string, allowDirect bool) (*ProxyConfig, error) {
+// Explicit --tor / --proxy always fail closed when unreachable.
+// When strict == false (default), missing local proxies fall back to direct egress (nil, nil).
+// When strict == true (--strict / SONDE_STRICT=1), missing tunnels return an AnonymityError.
+func ResolveAnonymityTunnel(forceTor bool, explicitProxy string, allowDirect bool, strict bool) (*ProxyConfig, error) {
 	if forceTor {
 		return ResolveTorProxy()
 	}
@@ -233,11 +235,14 @@ func ResolveAnonymityTunnel(forceTor bool, explicitProxy string, allowDirect boo
 		}
 	}
 
-	return nil, &AnonymityError{
-		Msg: "No active SOCKS5h/Tor tunnel detected (9050/9150/7897/7890/10808/2080/1080).\n" +
-			"Fail-closed mode blocks direct requests from your real IP without explicit permission.\n" +
-			"Pass --proxy socks5h://127.0.0.1:PORT, start Tor (--tor), or allow direct egress (--direct).",
+	if strict {
+		return nil, &AnonymityError{
+			Msg: "No active SOCKS5h/Tor tunnel detected (9050/9150/7897/7890/10808/2080/1080).\n" +
+				"Strict fail-closed mode (--strict / SONDE_STRICT=1) blocks direct requests from your real IP.\n" +
+				"Pass --proxy socks5h://127.0.0.1:PORT, start Tor (--tor), or omit --strict for direct fallback.",
+		}
 	}
+	return nil, nil
 }
 
 type bufferedConn struct {

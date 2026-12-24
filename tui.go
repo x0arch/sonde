@@ -64,6 +64,7 @@ type tuiEvent struct {
 type WorkstationTUI struct {
 	proxy        *ProxyConfig
 	allowDirect  bool
+	strict       bool
 	timeout      time.Duration
 	noColor      bool
 	screen       tuiScreen
@@ -114,7 +115,7 @@ type WorkstationTUI struct {
 	statusMsg string
 }
 
-func RunInteractiveTUI(initialProxy *ProxyConfig, allowDirect bool, timeout time.Duration, noColor bool) error {
+func RunInteractiveTUI(initialProxy *ProxyConfig, allowDirect bool, strict bool, timeout time.Duration, noColor bool) error {
 	if !IsTTY(os.Stdin) || !IsTTY(os.Stdout) {
 		return fmt.Errorf("interactive TUI requires a TTY terminal (for pipes use CLI: sonde <target>)")
 	}
@@ -133,6 +134,7 @@ func RunInteractiveTUI(initialProxy *ProxyConfig, allowDirect bool, timeout time
 	ui := &WorkstationTUI{
 		proxy:       initialProxy,
 		allowDirect: allowDirect,
+		strict:      strict,
 		timeout:     timeout,
 		noColor:     noColor,
 		screen:      screenHome,
@@ -851,7 +853,7 @@ func (ui *WorkstationTUI) cycleTunnelMode(evCh chan<- tuiEvent) {
 		return
 	}
 	if ui.proxy == nil {
-		if p, err := ResolveAnonymityTunnel(false, "", false); err == nil && p != nil {
+		if p, err := ResolveAnonymityTunnel(false, "", false, false); err == nil && p != nil {
 			ui.proxy = p
 			ui.allowDirect = false
 			ui.statusMsg = "Tunnel: " + p.DisplayURL()
@@ -891,8 +893,8 @@ func (ui *WorkstationTUI) launchScan(evCh chan<- tuiEvent) {
 	}
 	spec, _ := FindModuleSpec(effMod)
 
-	if !spec.OfflineOnly && ui.proxy == nil && !ui.allowDirect {
-		ui.statusMsg = "Network blocked (fail-closed): no SOCKS5h/Tor tunnel"
+	if !spec.OfflineOnly && ui.proxy == nil && ui.strict && !ui.allowDirect {
+		ui.statusMsg = "Network blocked (--strict): no SOCKS5h/Tor tunnel"
 		return
 	}
 

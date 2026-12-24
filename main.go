@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const sondeVersion = "1.0.0"
+const sondeVersion = "1.0.1"
 
 type cliConfig struct {
 	ForceTUI      bool
@@ -24,6 +24,7 @@ type cliConfig struct {
 	ProxyURL      string
 	ForceTor      bool
 	AllowDirect   bool
+	Strict        bool
 	NoExitCheck   bool
 	TimeoutSec    float64
 	PreferIPv6    bool
@@ -68,10 +69,11 @@ Modules:
   file      Offline file forensics (ELF/PE/Mach-O/PDF/EXIF/OOXML, packer entropy, embedded URLs/IPs/secrets)
   opsec     Operator anonymity self-check (local SOCKS5h/Tor ports, exit IP, DoH, and timezone)
 
-Anonymity guard (fail-closed OPSEC by default for network modules):
-  -x, --proxy URL          Explicit proxy tunnel (socks5h://127.0.0.1:9050, socks5h://127.0.0.1:7897, http://...)
-      --tor                Require an active local Tor node (127.0.0.1:9050 / 9150)
-      --direct             Allow direct connection from real IP (without proxy tunnel)
+Network & anonymity routing (proxy-first by default, direct fallback if no proxy is running):
+  -x, --proxy URL          Explicit proxy tunnel (socks5h://127.0.0.1:9050, http://...; fails closed if unreachable)
+      --tor                Require an active local Tor node (127.0.0.1:9050 / 9150; fails closed)
+      --strict             Fail closed if no SOCKS5h/Tor tunnel is detected (also SONDE_STRICT=1)
+      --direct             Force direct connection (skip local proxy auto-detection)
       --no-exit-check      Skip initial exit IP verification in the site module
 
 Module and export options:
@@ -97,6 +99,11 @@ Module and export options:
 `)
 }
 
+func isStrictEnv() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("SONDE_STRICT")))
+	return v == "1" || v == "true" || v == "yes"
+}
+
 func parseCLI(args []string) (cliConfig, error) {
 	cfg := cliConfig{
 		TimeoutSec:    9.0,
@@ -104,6 +111,7 @@ func parseCLI(args []string) (cliConfig, error) {
 		MaxSubdomains: 50,
 		MaxDomains:    25,
 		NoColor:       os.Getenv("NO_COLOR") != "",
+		Strict:        isStrictEnv(),
 	}
 
 	var positional []string
@@ -154,6 +162,8 @@ func parseCLI(args []string) (cliConfig, error) {
 			cfg.ForceTor = true
 		case "--direct":
 			cfg.AllowDirect = true
+		case "--strict", "--fail-closed":
+			cfg.Strict = true
 		case "--no-exit-check":
 			cfg.NoExitCheck = true
 		case "--self":
@@ -303,10 +313,10 @@ func main() {
 
 	// Launch interactive monochrome TUI when no arguments are given (or --tui / tui is passed).
 	if cfg.ForceTUI || (cfg.Module == "" && len(cfg.Targets) == 0 && cfg.InputFile == "") {
-		// Soft-detect an active tunnel in TUI mode; if absent, TUI still opens and displays tunnel status.
+		// Enforce tunnel resolution only when --tor, --proxy, or --strict was explicitly requested.
 		var proxy *ProxyConfig
-		if cfg.ForceTor || cfg.ProxyURL != "" {
-			p, perr := ResolveAnonymityTunnel(cfg.ForceTor, cfg.ProxyURL, cfg.AllowDirect)
+		if cfg.ForceTor || cfg.ProxyURL != "" || (cfg.Strict && !cfg.AllowDirect) {
+			p, perr := ResolveAnonymityTunnel(cfg.ForceTor, cfg.ProxyURL, cfg.AllowDirect, cfg.Strict)
 			if perr != nil {
 				st := Styler{NoColor: cfg.NoColor}
 				RenderErrorPanel(os.Stderr, st, "ANONYMITY TUNNEL INITIALIZATION ERROR", perr.Error())
@@ -314,9 +324,9 @@ func main() {
 			}
 			proxy = p
 		} else if !cfg.AllowDirect {
-			proxy, _ = ResolveAnonymityTunnel(false, "", false)
+			proxy, _ = ResolveAnonymityTunnel(false, "", false, false)
 		}
-		if err := RunInteractiveTUI(proxy, cfg.AllowDirect, timeout, cfg.NoColor); err != nil {
+		if err := RunInteractiveTUI(proxy, cfg.AllowDirect, cfg.Strict, timeout, cfg.NoColor); err != nil {
 			fmt.Fprintf(os.Stderr, "TUI error: %v\n", err)
 			os.Exit(1)
 		}
@@ -359,7 +369,7 @@ func main() {
 
 	var proxy *ProxyConfig
 	if needNetwork {
-		p, perr := ResolveAnonymityTunnel(cfg.ForceTor, cfg.ProxyURL, cfg.AllowDirect)
+		p, perr := ResolveAnonymityTunnel(cfg.ForceTor, cfg.ProxyURL, cfg.AllowDirect, cfg.Strict)
 		if perr != nil {
 			if cfg.JSONOut == "-" {
 				_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"error": perr.Error()})

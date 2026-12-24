@@ -2,7 +2,7 @@
 
 <p align="center">
   Monochrome OSINT, forensics, and perimeter audit station in a single static binary.<br>
-  Linux · macOS · Windows · FreeBSD · Fail-closed SOCKS5h/Tor contour
+  Linux · macOS · Windows · FreeBSD · Proxy-first SOCKS5h/Tor contour
 </p>
 
 <p align="center">
@@ -26,7 +26,7 @@
 </p>
 
 > [!IMPORTANT]
-> Sonde is intended strictly for authorized security audits, defensive analysis, and open-source intelligence (OSINT). By default, network modules enforce a **fail-closed** anonymity guard and refuse direct clearnet egress without an active SOCKS5h/Tor/HTTP proxy unless `--direct` is explicitly passed. Provided as-is with zero warranties.
+> Sonde is intended strictly for authorized security audits, defensive analysis, and open-source intelligence (OSINT). By default, network modules run **proxy-first** (auto-routing through an active local SOCKS5h/Tor/HTTP proxy, or falling back to a direct connection marked `DIRECT` if none is running). Pass `--tor`, `-x/--proxy`, or `--strict` (`SONDE_STRICT=1`) to enforce strict fail-closed blocking. Provided as-is with zero warranties.
 
 ![Sonde interactive TUI home screen](docs/screenshots/home.png)
 
@@ -110,17 +110,17 @@ To compile with custom flags or target another platform, see [Build from source]
 
 ## Tor and proxy setup
 
-### How fail-closed OPSEC works
+### How proxy-first and strict OPSEC work
 
-Every network module in Sonde routes traffic through a proxy tunnel and refuses to leak your real IP when no tunnel is available:
+Network modules auto-detect a local proxy when available and fall back to direct egress otherwise, while clearly displaying the active contour (`ANON` vs `DIRECT`) in every report:
 
-- **Remote DNS (`SOCKS5h`, `ATYP=0x03`)**: hostnames are sent directly to the proxy inside the SOCKS5 CONNECT request so DNS resolution happens remotely on the exit node — zero local UDP/53 leaks. Any `socks5://` or `socks://` URL is automatically upgraded to `socks5h://`.
+- **Remote DNS (`SOCKS5h`, `ATYP=0x03`)**: when routed through a SOCKS5h proxy, hostnames are sent directly inside the CONNECT request so DNS resolution happens remotely on the exit node — zero local UDP/53 leaks. Any `socks5://` or `socks://` URL is automatically upgraded to `socks5h://`.
 - **Tunnel auto-discovery order**:
-  1. `--tor` (checks `127.0.0.1:9050` Tor daemon, then `127.0.0.1:9150` Tor Browser)
-  2. `-x` / `--proxy URL` (explicit `socks5h://`, `http://`, or `https://` tunnel)
+  1. `--tor` (checks `127.0.0.1:9050` Tor daemon, then `127.0.0.1:9150` Tor Browser — fails closed if absent)
+  2. `-x` / `--proxy URL` (explicit `socks5h://`, `http://`, or `https://` tunnel — fails closed if unreachable)
   3. Environment variables in order: `ALL_PROXY`, `all_proxy`, `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`, `http_proxy`
   4. Loopback SOCKS5 probes on `127.0.0.1`: `9050` (Tor daemon), `9150` (Tor Browser), `7897` (Mihomo/Clash mixed), `7890` (Clash), `10808` (Xray/v2ray), `2080` (sing-box/nekoray), `1080` (generic SOCKS5)
-  5. If none responds, Sonde exits with an error unless `--direct` is explicitly set.
+  5. If none responds, Sonde connects directly (`DIRECT`) unless `--strict` (`SONDE_STRICT=1`) is set, in which case it exits with an error instead of leaking your real IP.
 - **Offline-only modules (`phone`, `token`, `file`)**: never open a socket and work with zero network access or tunnel.
 - **Password privacy (`pass`)**: uses the Have I Been Pwned **k-Anonymity** range API with `Add-Padding: true`. Only the first 5 hex characters of the password's SHA-1 hash leave the machine; padded `:0` decoy rows are filtered out locally.
 
@@ -185,7 +185,10 @@ sonde -x http://user:pass@127.0.0.1:8080 ip 1.1.1.1
 # Configure via standard environment variable
 ALL_PROXY=socks5h://127.0.0.1:1080 sonde ip me
 
-# Audit directly from a dedicated VPS or system-level VPN
+# Require an active tunnel (fail closed instead of direct fallback)
+sonde --strict site example.com
+
+# Force direct connection (skip local proxy auto-detection)
 sonde --direct site example.com
 ```
 
@@ -206,17 +209,17 @@ Sonde ships 14 built-in modules accessible by short key inside the TUI or by nam
 
 | Key / CLI | Module | What it inspects | Network mode |
 | :--- | :--- | :--- | :--- |
-| `[1]` `site` | Web perimeter audit | DNS/DoH, RDAP, TLS/X.509, Certificate Transparency subdomains, WAF/CDN, endpoints, JS bundles, OWASP headers | Proxied (fail-closed) |
-| `[2]` `ip` | Network & antifraud intel | BGP/RPKI, PeeringDB, 7 GeoIP feeds, 12 DNSBL lists, Shodan InternetDB, threat feeds, direct TLS/HTTP/SSH probe (`--passive` disables) | Proxied (fail-closed) |
-| `[3]` `nick` | Username OSINT | 220+ platforms, Soft-404 filtering, bio/date extraction, cross-platform correlation graph | Proxied (fail-closed) |
-| `[4]` `email` | Email OSINT | Service bindings, Gravatar, OpenPGP/Proton keys, GitHub commit links, breach & relay checks | Proxied (fail-closed) |
-| `[5]` `git` | GitHub / GitLab recon | Profile/repo metadata, commit emails, `.keys`/`.gpg`, `.patch` timezone & sleep-window estimation | Proxied (fail-closed) |
-| `[6]` `wallet` | Crypto wallet & AML | BTC, ETH, TON, TRON, SOL balances, account age, tokens, OFAC/mixer/scam labels | Proxied (fail-closed) |
+| `[1]` `site` | Web perimeter audit | DNS/DoH, RDAP, TLS/X.509, Certificate Transparency subdomains, WAF/CDN, endpoints, JS bundles, OWASP headers | Proxied or direct |
+| `[2]` `ip` | Network & antifraud intel | BGP/RPKI, PeeringDB, 7 GeoIP feeds, 12 DNSBL lists, Shodan InternetDB, threat feeds, direct TLS/HTTP/SSH probe (`--passive` disables) | Proxied or direct |
+| `[3]` `nick` | Username OSINT | 220+ platforms, Soft-404 filtering, bio/date extraction, cross-platform correlation graph | Proxied or direct |
+| `[4]` `email` | Email OSINT | Service bindings, Gravatar, OpenPGP/Proton keys, GitHub commit links, breach & relay checks | Proxied or direct |
+| `[5]` `git` | GitHub / GitLab recon | Profile/repo metadata, commit emails, `.keys`/`.gpg`, `.patch` timezone & sleep-window estimation | Proxied or direct |
+| `[6]` `wallet` | Crypto wallet & AML | BTC, ETH, TON, TRON, SOL balances, account age, tokens, OFAC/mixer/scam labels | Proxied or direct |
 | `[7]` `phone` | Phone number breakdown | E.164 parsing, country, carrier & DEF/ABC region tables, `+888` anonymous numbers, OSINT dorks | Offline only |
-| `[8]` `pass` | Password breach audit | Have I Been Pwned k-Anonymity check (5-hex SHA-1 prefix + `Add-Padding: true`), entropy & keyboard walks | Proxied (k-Anonymity) |
+| `[8]` `pass` | Password breach audit | Have I Been Pwned k-Anonymity check (5-hex SHA-1 prefix + `Add-Padding: true`), entropy & keyboard walks | k-Anonymity |
 | `[9]` `token` | Token & key decoder | JWT (`alg:none` alerts), AWS `AKIA` → Account ID, Discord snowflake → date, GitHub CRC32, Telegram, SSH & PEM | Offline only |
-| `[b]` `bin` | Bank card BIN lookup | First 6–8 digits: card network, issuer bank, country, debit/credit/prepaid/virtual risk hints, Luhn check | Proxied (fail-closed) |
-| `[i]` `ioc` | Threat intelligence | CVEs (CVSS, EPSS, CISA KEV), malware hashes (MalwareBazaar / NSRL), BGP ASNs, MAC OUI vendors | Proxied (fail-closed) |
+| `[b]` `bin` | Bank card BIN lookup | First 6–8 digits: card network, issuer bank, country, debit/credit/prepaid/virtual risk hints, Luhn check | Proxied or direct |
+| `[i]` `ioc` | Threat intelligence | CVEs (CVSS, EPSS, CISA KEV), malware hashes (MalwareBazaar / NSRL), BGP ASNs, MAC OUI vendors | Proxied or direct |
 | `[f]` `file` | File forensics | Hashes, Shannon entropy, ELF / PE / Mach-O (single & universal fat) headers/imports/sections, PDF/EXIF/OOXML metadata, embedded URLs/IPs/secrets | Offline only |
 | `[o]` `opsec` | Operator self-check | Local SOCKS5h/Tor listeners, exit IP & ASN, DoH reachability, OS vs exit timezone mismatch, API-key env warnings | Proxied / local probes |
 | `[0]` `auto` | Auto-detector | Classifies the target or IOC automatically and dispatches the matching module | Depends on target |
@@ -281,10 +284,11 @@ Sonde ships 14 built-in modules accessible by short key inside the TUI or by nam
 ### Flags
 
 ```text
-Anonymity guard (fail-closed OPSEC by default for network modules):
-  -x, --proxy URL          Explicit proxy tunnel (socks5h://127.0.0.1:9050, http://...)
-      --tor                Require an active local Tor node (127.0.0.1:9050 / 9150)
-      --direct             Allow direct connection from real IP (without proxy tunnel)
+Network & anonymity routing (proxy-first by default, direct fallback if no proxy is running):
+  -x, --proxy URL          Explicit proxy tunnel (socks5h://127.0.0.1:9050, http://...; fails closed if unreachable)
+      --tor                Require an active local Tor node (127.0.0.1:9050 / 9150; fails closed)
+      --strict             Fail closed if no SOCKS5h/Tor tunnel is detected (also SONDE_STRICT=1)
+      --direct             Force direct connection (skip local proxy auto-detection)
       --no-exit-check      Skip initial exit IP verification in the site module
 
 Module and export options:
@@ -314,6 +318,7 @@ Module and export options:
 | Variable | Purpose |
 | :--- | :--- |
 | `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY` (and lowercase variants) | Fallback proxy URLs checked in order before loopback port probing |
+| `SONDE_STRICT` | Set to `1`, `true`, or `yes` to enforce fail-closed blocking when no proxy/Tor tunnel is detected |
 | `SONDE_EXPORT_DIR` | Override directory for `s` / `S` TUI report exports (created with `0700` if missing) |
 | `XDG_DOWNLOAD_DIR` | Secondary export directory fallback (used only if it already exists) |
 | `XDG_CONFIG_HOME` | Location of `user-dirs.dirs` when resolving the system download directory |
