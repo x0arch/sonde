@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-const sondeVersion = "1.0.1"
+const sondeVersion = "1.0.2"
 
 type cliConfig struct {
 	ForceTUI      bool
