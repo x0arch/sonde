@@ -236,7 +236,7 @@ Sonde ships 14 built-in modules accessible by short key inside the TUI or by nam
 
 ## TUI controls
 
-<details open>
+<details>
 <summary><b>Home screen</b></summary>
 
 | Key / Input | Action |
@@ -250,7 +250,7 @@ Sonde ships 14 built-in modules accessible by short key inside the TUI or by nam
 
 </details>
 
-<details open>
+<details>
 <summary><b>Module input &amp; report viewer</b></summary>
 
 | Key | Action |
@@ -271,7 +271,7 @@ Sonde ships 14 built-in modules accessible by short key inside the TUI or by nam
 
 </details>
 
-<details open>
+<details>
 <summary><b>Global shortcuts</b></summary>
 
 | Key | Action |
