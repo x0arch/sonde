@@ -6,6 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/x0arch/sonde/internal/engine"
+	"github.com/x0arch/sonde/internal/modules"
+	"github.com/x0arch/sonde/internal/netx"
+	"github.com/x0arch/sonde/internal/tui"
+	"github.com/x0arch/sonde/internal/ui"
 	"os"
 	"os/signal"
 	"runtime"
@@ -256,7 +261,7 @@ func parseCLI(args []string) (cliConfig, error) {
 	}
 
 	if len(positional) > 0 {
-		if spec, ok := FindModuleSpec(positional[0]); ok {
+		if spec, ok := engine.FindModuleSpec(positional[0]); ok {
 			cfg.Module = spec.ID
 			cfg.Targets = append(cfg.Targets, positional[1:]...)
 		} else {
@@ -286,7 +291,7 @@ func parseCLI(args []string) (cliConfig, error) {
 }
 
 func main() {
-	consoleVTOK := initPlatformConsole()
+	consoleVTOK := ui.InitPlatformConsole()
 
 	cfg, err := parseCLI(os.Args[1:])
 	if err != nil {
@@ -304,7 +309,7 @@ func main() {
 	if !consoleVTOK && !cfg.ColorAccent {
 		cfg.NoColor = true
 	}
-	GlobalColorAccent = cfg.ColorAccent
+	ui.GlobalColorAccent = cfg.ColorAccent
 
 	timeout := time.Duration(cfg.TimeoutSec * float64(time.Second))
 	if timeout < 2*time.Second {
@@ -314,26 +319,25 @@ func main() {
 	// Launch interactive monochrome TUI when no arguments are given (or --tui / tui is passed).
 	if cfg.ForceTUI || (cfg.Module == "" && len(cfg.Targets) == 0 && cfg.InputFile == "") {
 		// Enforce tunnel resolution only when --tor, --proxy, or --strict was explicitly requested.
-		var proxy *ProxyConfig
+		var proxy *netx.ProxyConfig
 		if cfg.ForceTor || cfg.ProxyURL != "" || (cfg.Strict && !cfg.AllowDirect) {
-			p, perr := ResolveAnonymityTunnel(cfg.ForceTor, cfg.ProxyURL, cfg.AllowDirect, cfg.Strict)
+			p, perr := netx.ResolveAnonymityTunnel(cfg.ForceTor, cfg.ProxyURL, cfg.AllowDirect, cfg.Strict)
 			if perr != nil {
-				st := Styler{NoColor: cfg.NoColor}
-				RenderErrorPanel(os.Stderr, st, "ANONYMITY TUNNEL INITIALIZATION ERROR", perr.Error())
+				st := ui.Styler{NoColor: cfg.NoColor}
+				ui.RenderErrorPanel(os.Stderr, st, "ANONYMITY TUNNEL INITIALIZATION ERROR", perr.Error())
 				os.Exit(2)
 			}
 			proxy = p
 		} else if !cfg.AllowDirect {
-			proxy, _ = ResolveAnonymityTunnel(false, "", false, false)
+			proxy, _ = netx.ResolveAnonymityTunnel(false, "", false, false)
 		}
-		if err := RunInteractiveTUI(proxy, cfg.AllowDirect, cfg.Strict, timeout, cfg.NoColor); err != nil {
+		if err := tui.RunInteractiveTUI(proxy, cfg.AllowDirect, cfg.Strict, timeout, cfg.NoColor); err != nil {
 			fmt.Fprintf(os.Stderr, "TUI error: %v\n", err)
 			os.Exit(1)
 		}
 		return
 	}
 
-	// Default target for opsec and ip modules is self / me.
 	if len(cfg.Targets) == 0 {
 		switch cfg.Module {
 		case "opsec":
@@ -341,7 +345,7 @@ func main() {
 		case "ip":
 			cfg.Targets = []string{"me"}
 		case "pass":
-			if IsTTY(os.Stdin) {
+			if ui.IsTTY(os.Stdin) {
 				fmt.Fprint(os.Stderr, "Enter password to check (Enter): ")
 				sc := bufio.NewScanner(os.Stdin)
 				if sc.Scan() {
@@ -354,39 +358,38 @@ func main() {
 		}
 	}
 
-	// Check whether any target requires a network tunnel.
 	needNetwork := false
 	for _, t := range cfg.Targets {
 		effMod := cfg.Module
 		if effMod == "" || effMod == "auto" {
-			effMod, _, _ = DetectTargetModule(t)
+			effMod, _, _ = engine.DetectTargetModule(t)
 		}
-		if spec, ok := FindModuleSpec(effMod); !ok || !spec.OfflineOnly {
+		if spec, ok := engine.FindModuleSpec(effMod); !ok || !spec.OfflineOnly {
 			needNetwork = true
 			break
 		}
 	}
 
-	var proxy *ProxyConfig
+	var proxy *netx.ProxyConfig
 	if needNetwork {
-		p, perr := ResolveAnonymityTunnel(cfg.ForceTor, cfg.ProxyURL, cfg.AllowDirect, cfg.Strict)
+		p, perr := netx.ResolveAnonymityTunnel(cfg.ForceTor, cfg.ProxyURL, cfg.AllowDirect, cfg.Strict)
 		if perr != nil {
 			if cfg.JSONOut == "-" {
 				_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"error": perr.Error()})
 			} else {
-				st := Styler{NoColor: cfg.NoColor}
-				RenderErrorPanel(os.Stderr, st, "OPSEC BLOCKED (FAIL-CLOSED ANONYMITY GUARD)", perr.Error())
+				st := ui.Styler{NoColor: cfg.NoColor}
+				ui.RenderErrorPanel(os.Stderr, st, "OPSEC BLOCKED (FAIL-CLOSED ANONYMITY GUARD)", perr.Error())
 			}
 			os.Exit(2)
 		}
 		proxy = p
 	}
 
-	ctx, stopSig := signal.NotifyContext(context.Background(), shutdownSignals()...)
+	ctx, stopSig := signal.NotifyContext(context.Background(), ui.ShutdownSignals()...)
 	defer stopSig()
 
 	jsonStdout := cfg.JSONOut == "-"
-	singleInteractive := len(cfg.Targets) == 1 && !jsonStdout && IsTTY(os.Stdout)
+	singleInteractive := len(cfg.Targets) == 1 && !jsonStdout && ui.IsTTY(os.Stdout)
 
 	var allJSON []any
 	var allText strings.Builder
@@ -401,9 +404,9 @@ func main() {
 		effMod := cfg.Module
 		effTgt := rawT
 		if effMod == "" || effMod == "auto" {
-			effMod, effTgt, _ = DetectTargetModule(rawT)
+			effMod, effTgt, _ = engine.DetectTargetModule(rawT)
 		}
-		spec, ok := FindModuleSpec(effMod)
+		spec, ok := engine.FindModuleSpec(effMod)
 		if !ok {
 			fmt.Fprintf(os.Stderr, "Unknown module: %s\n", effMod)
 			os.Exit(2)
@@ -418,19 +421,19 @@ func main() {
 
 		dispTgt := effTgt
 		if spec.SecretInput {
-			dispTgt = maskSecretString(effTgt)
+			dispTgt = modules.MaskSecretString(effTgt)
 		}
 
-		var prog *ProgressUI
+		var prog *ui.ProgressUI
 		if singleInteractive && !spec.OfflineOnly {
-			phases := BuildProgressPhasesForModule(spec.ID)
-			prog = NewCustomProgressUI(os.Stdout, true, cfg.NoColor, spec.Title+" SONDE", dispTgt, tunDesc, phases)
+			phases := engine.BuildProgressPhasesForModule(spec.ID)
+			prog = ui.NewCustomProgressUI(os.Stdout, true, cfg.NoColor, spec.Title+" SONDE", dispTgt, tunDesc, phases)
 			prog.Start()
 		} else if !jsonStdout && !spec.OfflineOnly {
 			fmt.Fprintf(os.Stderr, "\r\x1b[2K⟳ [%s] %s (%s)...", spec.Title, dispTgt, tunDesc)
 		}
 
-		res, runErr := ExecuteModule(ctx, ExecutionOptions{
+		res, runErr := engine.ExecuteModule(ctx, engine.ExecutionOptions{
 			Module:        spec.ID,
 			Target:        effTgt,
 			Proxy:         proxy,
@@ -461,8 +464,8 @@ func main() {
 			if jsonStdout {
 				allJSON = append(allJSON, map[string]any{"target": dispTgt, "module": spec.ID, "error": runErr.Error()})
 			} else {
-				st := Styler{NoColor: cfg.NoColor}
-				RenderErrorPanel(os.Stderr, st, "MODULE ERROR "+spec.Title, runErr.Error())
+				st := ui.Styler{NoColor: cfg.NoColor}
+				ui.RenderErrorPanel(os.Stderr, st, "MODULE ERROR "+spec.Title, runErr.Error())
 			}
 			continue
 		}
