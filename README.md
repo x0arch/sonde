@@ -28,9 +28,13 @@
 > [!IMPORTANT]
 > Sonde is intended strictly for authorized security audits, defensive analysis, and open-source intelligence (OSINT). By default, network modules run **proxy-first** (auto-routing through an active local SOCKS5h/Tor/HTTP proxy, or falling back to a direct connection marked `DIRECT` if none is running). Pass `--tor`, `-x/--proxy`, or `--strict` (`SONDE_STRICT=1`) to enforce strict fail-closed blocking. Provided as-is with zero warranties.
 
-![Sonde interactive TUI home screen](docs/screenshots/home.png)
+<p align="center">
+  <img src="docs/screenshots/home.png" alt="Sonde interactive TUI home screen">
+</p>
 
-![Sonde site audit report](docs/screenshots/report.png)
+<p align="center">
+  <img src="docs/screenshots/report.png" alt="Sonde site audit report">
+</p>
 
 ## Quick start
 
