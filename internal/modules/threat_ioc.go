@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 )
 
 type IOCReport struct {
+	HashSources  map[string]string `json:"hash_sources,omitempty"`
 	Kind         string            `json:"ioc_kind"` // CVE | HASH | ASN | MAC
 	Target       string            `json:"target"`
 	TimestampUTC string            `json:"timestamp_utc"`
@@ -378,118 +380,12 @@ func RunIOCIntel(ctx context.Context, rawTarget string, proxy *ProxyConfig, time
 		put("Hash Algorithm", strings.ToUpper(hashAlgo))
 		put("Digest", lowH)
 
-		var wg sync.WaitGroup
-
-		// A) CIRCL Hashlookup (NIST NSRL / Known Good System Files)
-		var circl map[string]any
-		var circlStatus int
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			circlStatus, _ = netx.FetchJSON(ctx, client, fmt.Sprintf("https://hashlookup.circl.lu/lookup/%s/%s", hashAlgo, lowH), nil, &circl, 200, 404)
-		}()
-
-		// B) Abuse.ch MalwareBazaar
-		var mbResp struct {
-			QueryStatus string `json:"query_status"`
-			Data        []struct {
-				SHA256       string   `json:"sha256_hash"`
-				FileName     string   `json:"file_name"`
-				FileType     string   `json:"file_type"`
-				FileSize     int64    `json:"file_size"`
-				Signature    string   `json:"signature"`
-				FirstSeen    string   `json:"first_seen"`
-				LastSeen     string   `json:"last_seen"`
-				Tags         []string `json:"tags"`
-				Intelligence struct {
-					ClamAV []string `json:"clamav"`
-				} `json:"intelligence"`
-			} `json:"data"`
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			form := "query=get_info&hash=" + url.QueryEscape(lowH)
-			stB, bodyB, _, errB := netx.PostBytes(ctx, client, "https://mb-api.abuse.ch/api/v1/", "application/x-www-form-urlencoded", []byte(form), nil, 512*1024)
-			if errB == nil && stB == 200 {
-				_ = unmarshalJSONSafe(bodyB, &mbResp)
-			}
-		}()
-
-		// C) Abuse.ch ThreatFox IOC search_hash
-		var tfResp struct {
-			QueryStatus string `json:"query_status"`
-			Data        []struct {
-				IOC          string `json:"ioc"`
-				ThreatType   string `json:"threat_type"`
-				MalwarePrint string `json:"malware_printable"`
-				Confidence   int    `json:"confidence_level"`
-				FirstSeen    string `json:"first_seen"`
-			} `json:"data"`
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, _ = netx.PostJSON(ctx, client, "https://threatfox-api.abuse.ch/api/v1/", map[string]string{
-				"query": "search_hash",
-				"hash":  lowH,
-			}, nil, &tfResp, 200)
-		}()
-
-		wg.Wait()
-
-		if len(mbResp.Data) > 0 {
-			d := mbResp.Data[0]
-			rep.Verdict = "CRITICAL"
-			rep.Headline = fmt.Sprintf("MALWARE CONFIRMED: %s (%s)", firstNonEmpty(d.Signature, "Malicious Payload"), d.FileType)
-			put("Malware Family (Bazaar)", firstNonEmpty(d.Signature, "Detected Malware"))
-			put("Sample Name / Format", fmt.Sprintf("%s (%s, %d bytes)", d.FileName, d.FileType, d.FileSize))
-			put("First Seen (UTC)", d.FirstSeen)
-			put("Sample SHA-256", d.SHA256)
-			if len(d.Intelligence.ClamAV) > 0 {
-				put("ClamAV Signatures", strings.Join(d.Intelligence.ClamAV, ", "))
-			}
-			rep.Tags = appendUniqueStr(rep.Tags, d.Tags...)
-		}
-
-		if len(tfResp.Data) > 0 {
-			rep.Verdict = "CRITICAL"
-			var iocs []string
-			for _, it := range tfResp.Data {
-				iocs = appendUniqueStr(iocs, fmt.Sprintf("%s [%s, conf:%d%%]", it.IOC, it.MalwarePrint, it.Confidence))
-			}
-			put("Related C2 / IOC (ThreatFox)", strings.Join(iocs, "\n"))
-		}
-
-		if circlStatus == 200 && len(circl) > 0 {
-			fn := fmt.Sprint(circl["FileName"])
-			prod := ""
-			if pmap, ok := circl["ProductCode"].(map[string]any); ok {
-				prod = fmt.Sprint(pmap["ProductName"])
-			}
-			if rep.Verdict != "CRITICAL" {
-				rep.Verdict = "CLEAN"
-				rep.Headline = "KNOWN GOOD (CIRCL / NIST NSRL Whitelist): " + fn
-			}
-			put("CIRCL Hashlookup (NSRL)", strings.TrimSpace(fn+" "+prod))
-			if tr, ok := circl["hashlookup:trust"].(float64); ok {
-				put("CIRCL Trust Index", fmt.Sprintf("%.0f / 100", tr))
-			}
-		}
-
-		if rep.Headline == "" {
-			rep.Headline = "Hash not found in public malware feeds (MalwareBazaar/ThreatFox) or NSRL whitelist"
-			put("Lookup Status", rep.Headline)
-		}
+		checkHash(ctx, client, hashAlgo, lowH, strings.TrimSpace(os.Getenv("ABUSECH_AUTH_KEY")), &rep, put)
 		rep.DurationMS = time.Since(t0).Milliseconds()
 		return rep, nil
 	}
 
 	return rep, fmt.Errorf("unrecognized IOC format '%s' (expected CVE-YYYY-NNNN, MD5/SHA1/SHA256, AS12345, or MAC AA:BB:CC:DD:EE:FF)", s)
-}
-
-func unmarshalJSONSafe(b []byte, out any) error {
-	return jsonUnmarshal(b, out)
 }
 
 func RenderIOCReport(w io.Writer, rep IOCReport, noColor bool) {
@@ -498,6 +394,8 @@ func RenderIOCReport(w io.Writer, rep IOCReport, noColor bool) {
 
 	badge := "INFO"
 	switch rep.Verdict {
+	case "UNKNOWN":
+		badge = "N/A"
 	case "CRITICAL":
 		badge = "HIGH"
 	case "WARN":

@@ -84,7 +84,7 @@ func GetTerminalSize(f *os.File) (cols, rows int) {
 			uintptr(syscall.TIOCGWINSZ),
 			uintptr(unsafe.Pointer(&ws)),
 		)
-		if errno == 0 && ws.Col >= 40 {
+		if errno == 0 && ws.Col > 0 && ws.Row > 0 {
 			return int(ws.Col), int(ws.Row)
 		}
 	}

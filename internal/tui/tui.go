@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -1023,42 +1024,88 @@ func centerLine(s string, cols int) string {
 	return strings.Repeat(" ", pad) + s
 }
 
-func renderEditablePrompt(st termui.Styler, prefix string, runes []rune, cursor int, placeholder string, focused bool, mask bool) string {
-	disp := runes
-	if mask && len(disp) > 0 {
-		disp = []rune(strings.Repeat("•", len(runes)))
+// Keep the editable buffer intact. The visible window follows the cursor;
+// inactive fields show the end of the value, including the file extension.
+func renderEditablePrompt(st termui.Styler, input []rune, cursor, width int, focused, mask bool) string {
+	if width <= 0 {
+		return ""
 	}
-	if !focused {
-		if len(disp) == 0 {
-			return st.Muted(prefix) + st.Muted(placeholder)
+	cursor = min(max(0, cursor), len(input))
+	caret := ""
+	if focused {
+		caret = "│"
+		width--
+	} else {
+		cursor = len(input)
+	}
+	if width < 1 {
+		return st.BoldWhite(caret)
+	}
+	cellWidth := func(r rune) int {
+		if !mask && (unicode.In(r, unicode.Han, unicode.Hangul, unicode.Hiragana, unicode.Katakana) ||
+			r >= 0xff01 && r <= 0xff60 || r >= 0x1f300 && r <= 0x1faff) {
+			return 2
 		}
-		return st.Muted(prefix) + st.Text(string(disp))
+		return 1
 	}
-	if cursor < 0 {
-		cursor = 0
+	// Grow both sides, reserving one cell for each hidden edge.
+	left, right := cursor, cursor
+	if left > 0 {
+		width--
 	}
-	if cursor > len(disp) {
-		cursor = len(disp)
+	if right < len(input) {
+		width--
 	}
-	if len(disp) == 0 {
-		if placeholder == "" {
-			return st.BoldWhite(prefix) + st.BoldWhite("│")
+	if width < 0 {
+		return st.Text("…" + caret)
+	}
+	for {
+		prevLeft, prevRight := left, right
+		if left > 0 {
+			cost := cellWidth(input[left-1])
+			if left == 1 {
+				cost--
+			}
+			if cost <= width {
+				left--
+				width -= cost
+			}
 		}
-		return st.BoldWhite(prefix) + st.BoldWhite("│") + " " + st.Muted(placeholder)
+		if right < len(input) {
+			cost := cellWidth(input[right])
+			if right == len(input)-1 {
+				cost--
+			}
+			if cost <= width {
+				right++
+				width -= cost
+			}
+		}
+		if left == prevLeft && right == prevRight {
+			break
+		}
 	}
-	before := string(disp[:cursor])
-	after := string(disp[cursor:])
-	return st.BoldWhite(prefix) + st.BoldWhite(before) + st.BoldWhite("│") + st.BoldWhite(after)
+	part := func(r []rune) string {
+		if mask {
+			return strings.Repeat("•", len(r))
+		}
+		return string(r)
+	}
+	text := part(input[left:cursor]) + caret + part(input[cursor:right])
+	if left > 0 {
+		text = "…" + text
+	}
+	if right < len(input) {
+		text += "…"
+	}
+	if focused {
+		return st.BoldWhite(text)
+	}
+	return st.Text(text)
 }
 
 func (ui *WorkstationTUI) render() {
 	cols, rows := termui.GetTerminalSize(os.Stdout)
-	if cols < 50 {
-		cols = 96
-	}
-	if rows < 14 {
-		rows = 26
-	}
 	st := termui.Styler{NoColor: ui.noColor}
 
 	var frame bytes.Buffer
@@ -1084,6 +1131,11 @@ func (ui *WorkstationTUI) render() {
 		_, _ = os.Stdout.Write(frame.Bytes())
 	}
 
+	if cols < 26 || rows < 11 {
+		writeLine(st.Muted("Enlarge terminal"))
+		finishFrame("")
+		return
+	}
 	if ui.screen == screenHome {
 		ui.renderHomeScreen(st, cols, rows, writeLine, finishFrame)
 		return
@@ -1115,13 +1167,13 @@ func (ui *WorkstationTUI) renderHomeScreen(
 			menuW = w
 		}
 	}
-	menuW = min(cols-4, max(40, menuW))
+	menuW = min(cols-4, max(termui.VisibleLen(sondeASCIILogo[0])+2, menuW))
 	padN := max(2, (cols-menuW)/2)
 	menuPad := strings.Repeat(" ", padN)
 	menuPadSel := strings.Repeat(" ", max(1, padN-1))
 
 	logoLines := len(sondeASCIILogo)
-	useCompactLogo := rows < logoLines+20
+	useCompactLogo := rows < logoLines+20 || termui.VisibleLen(sondeASCIILogo[0]) > menuW
 	if useCompactLogo {
 		logoLines = 1
 	}
@@ -1130,12 +1182,12 @@ func (ui *WorkstationTUI) renderHomeScreen(
 	if ui.statusMsg != "" {
 		headerOverhead += 2
 	}
-	availList := max(4, rows-1-headerOverhead)
+	availList := max(1, rows-1-headerOverhead)
 	startIdx := 0
 	endIdx := len(engine.AllModules)
 	if endIdx > availList {
 		if activeIdx >= availList {
-			startIdx = min(len(engine.AllModules)-availList, activeIdx-availList+2)
+			startIdx = min(len(engine.AllModules)-availList, activeIdx-availList+1)
 		}
 		endIdx = min(len(engine.AllModules), startIdx+availList)
 	}
@@ -1156,31 +1208,24 @@ func (ui *WorkstationTUI) renderHomeScreen(
 		}
 	}
 	content = append(content, "")
-	content = append(content, centerLine(st.Muted("VPN · ")+vpnStyled, cols))
+	content = append(content, centerLine(termui.TruncateANSI(st.Muted("VPN · ")+vpnStyled, menuW), cols))
 	content = append(content, "", "")
 
 	for i := startIdx; i < endIdx; i++ {
 		m := engine.AllModules[i]
 		keyTag := "[" + strings.ToLower(m.ShortKey) + "]"
 		nameCol := termui.PadRight(m.ID, 9)
+		desc := termui.TruncateANSI(m.MenuDesc, menuW-termui.VisibleLen(keyTag)-termui.VisibleLen(nameCol)-2)
 		if i == activeIdx {
-			row := fmt.Sprintf(" %s %s %s ", keyTag, nameCol, m.MenuDesc)
+			row := fmt.Sprintf(" %s %s %s ", keyTag, nameCol, desc)
 			content = append(content, menuPadSel+st.Selected(row))
 		} else {
-			content = append(content, menuPad+st.BoldWhite(keyTag)+" "+st.Text(nameCol)+" "+st.Muted(m.MenuDesc))
+			content = append(content, menuPad+st.BoldWhite(keyTag)+" "+st.Text(nameCol)+" "+st.Muted(desc))
 		}
 	}
 
 	content = append(content, "")
-	prompt := renderEditablePrompt(
-		st,
-		"",
-		ui.homeRunes,
-		ui.homePos,
-		"",
-		true,
-		false,
-	)
+	prompt := renderEditablePrompt(st, ui.homeRunes, ui.homePos, menuW, true, false)
 	content = append(content, menuPad+prompt)
 	content = append(content, menuPad+st.Dim(strings.Repeat("─", menuW)))
 
@@ -1212,31 +1257,25 @@ func (ui *WorkstationTUI) renderModuleScreen(
 
 	// Clean centered module screen before the first report
 	if !hasReport {
-		blockW := 52
-		if cols-4 < blockW {
-			blockW = max(30, cols-4)
-		}
+		blockW := min(52, cols-4)
 		blockPad := strings.Repeat(" ", max(2, (cols-blockW)/2))
 
 		var content []string
-		content = append(content, blockPad+st.Muted("sonde / ")+st.BoldWhite(curMod.ID))
+		content = append(content, centerLine(st.Muted("sonde / ")+st.BoldWhite(curMod.ID), cols))
 		content = append(content, "")
-		content = append(content, blockPad+st.Muted(curMod.MenuDesc))
+		for _, line := range termui.WrapVisibleText(curMod.MenuDesc, blockW) {
+			content = append(content, centerLine(st.Muted(line), cols))
+		}
 		if !curMod.OfflineOnly && !ui.vpnStatus.Active && !ui.vpnStatus.Checking {
 			content = append(content, "")
-			content = append(content, blockPad+st.Muted("VPN · off"))
+			content = append(content, centerLine(st.Muted("VPN · off"), cols))
 		}
-		content = append(content, "", "")
+		content = append(content, "")
+		if rows >= 14 {
+			content = append(content, "")
+		}
 
-		prompt := renderEditablePrompt(
-			st,
-			"",
-			ui.inputRunes,
-			ui.cursorPos,
-			"",
-			!isRun,
-			maskInput,
-		)
+		prompt := renderEditablePrompt(st, ui.inputRunes, ui.cursorPos, blockW, !isRun, maskInput)
 		content = append(content, blockPad+prompt)
 		content = append(content, blockPad+st.Dim(strings.Repeat("─", blockW)))
 
@@ -1308,15 +1347,7 @@ func (ui *WorkstationTUI) renderModuleScreen(
 	}
 	writeLine("")
 
-	prompt := renderEditablePrompt(
-		st,
-		"",
-		ui.inputRunes,
-		ui.cursorPos,
-		"",
-		ui.focus == focusInput && !isRun,
-		maskInput,
-	)
+	prompt := renderEditablePrompt(st, ui.inputRunes, ui.cursorPos, contentW, ui.focus == focusInput && !isRun, maskInput)
 	writeLine(padStr + prompt)
 	writeLine(padStr + st.Dim(strings.Repeat("─", max(10, contentW))))
 

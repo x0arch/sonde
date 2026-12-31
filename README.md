@@ -363,3 +363,17 @@ CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o d
 ## License
 
 [MIT](LICENSE)
+
+## IPv4 honeypot activity and IP lists
+
+For public IPv4 lookups Sonde downloads four complete feeds via the configured network route. These four providers do not receive the target address. Other IP checks may send it to external services. Sonde refreshes files under `sonde/feeds` in the OS user cache on demand after one hour. Stale data is flagged. Matches do not change the risk score.
+
+[NetAPI](https://netapi.com/compromised-ips/) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) provides the event type, time and sensor count extracted from its 48-hour feed. [James Brine](https://jamesbrine.com.au/csv) provides the latest reported web attack or exploit attempt. [SERPRO](https://s3.i02.estaleiro.serpro.gov.br/blocklist/blocklist.txt) and [Blocklist.de](https://www.blocklist.de/en/export.html) supply list membership only.
+
+Sonde checks dates in the files separately from the one-hour cache. It flags IPsum updates older than 72 hours, Spamhaus DROP updates older than 7 days and Feodo's latest online date older than 30 days. These warnings do not change the risk score. If the newest event in the entire NetAPI or James Brine feed is outside its window (48 hours or 7 UTC calendar days respectively), the JSON status is `old_events`. These matches are shown separately from fresh matches. For undated lists, freshness refers only to the local download.
+
+## File hashes and online checks
+
+`file` computes MD5, SHA-1, SHA-256 and entropy over the full file offline. The embedded string search uses the first 4 MiB. Running `ioc` on a digest sends the digest to [CIRCL](https://www.circl.lu/services/hashlookup/). The file stays local. Sonde also checks the [LOLDrivers malicious driver list](https://github.com/magicsword-io/LOLDrivers/tree/main/detections/hashes) locally after downloading the list for that algorithm. It caches the list for 24 hours.
+
+Set `ABUSECH_AUTH_KEY` to enable [MalwareBazaar](https://bazaar.abuse.ch/api/) and [ThreatFox](https://threatfox.abuse.ch/api/). They receive the digest and account key. ThreatFox supports MD5 and SHA-256 for this lookup. JSON includes a status for each provider in `hash_sources`. A CIRCL match identifies a known file. Neither that match nor a missing malware record establishes safety.

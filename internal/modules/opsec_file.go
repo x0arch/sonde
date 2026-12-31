@@ -12,7 +12,6 @@ import (
 	"debug/pe"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"github.com/x0arch/sonde/internal/netx"
 	"github.com/x0arch/sonde/internal/paths"
@@ -25,10 +24,6 @@ import (
 	"strings"
 	"time"
 )
-
-func jsonUnmarshal(b []byte, out any) error {
-	return json.Unmarshal(b, out)
-}
 
 type LocalTunnelProbe struct {
 	Port   int    `json:"port"`
@@ -122,7 +117,7 @@ func RunOpsecSelfAudit(ctx context.Context, proxy *ProxyConfig, timeout time.Dur
 		rep.Warnings = append(rep.Warnings, fmt.Sprintf("Timezone mismatch: OS = %s, Exit node = %s (keep in mind when using a browser/WebRTC/JS; the sonde binary itself does NOT transmit local TZ over the network).", rep.SystemTimezone, rep.ExitTimezone))
 	}
 
-	for _, envK := range []string{"GITHUB_TOKEN", "ABUSEIPDB_API_KEY"} {
+	for _, envK := range []string{"GITHUB_TOKEN", "ABUSEIPDB_API_KEY", "ABUSECH_AUTH_KEY"} {
 		if os.Getenv(envK) != "" {
 			rep.Warnings = append(rep.Warnings, fmt.Sprintf("Environment variable $%s is set: personal API keys correlate requests with your account even over Tor.", envK))
 		}
@@ -197,22 +192,23 @@ func RenderOpsecReport(w io.Writer, rep OpsecAuditReport, noColor bool) {
 }
 
 type FileForensicReport struct {
-	FilePath       string            `json:"file_path"`
-	FileName       string            `json:"file_name"`
-	SizeBytes      int64             `json:"size_bytes"`
-	ModTimeUTC     string            `json:"mtime_utc"`
-	DetectedFormat string            `json:"detected_format"`
-	EntropyBPB     float64           `json:"entropy_bits_per_byte"` // 0..8.0 (>7.4 = packed/encrypted/compressed)
-	MD5            string            `json:"md5"`
-	SHA1           string            `json:"sha1"`
-	SHA256         string            `json:"sha256"`
-	Metadata       []kvPair          `json:"-"`
-	MetaMap        map[string]string `json:"metadata,omitempty"`
-	EmbeddedURLs   []string          `json:"embedded_urls,omitempty"`
-	EmbeddedEmails []string          `json:"embedded_emails,omitempty"`
-	EmbeddedIPs    []string          `json:"embedded_ips,omitempty"`
-	SecretAlerts   []string          `json:"secret_alerts,omitempty"`
-	Pivots         []string          `json:"pivots,omitempty"`
+	StringSampleBytes int               `json:"string_sample_bytes"`
+	FilePath          string            `json:"file_path"`
+	FileName          string            `json:"file_name"`
+	SizeBytes         int64             `json:"size_bytes"`
+	ModTimeUTC        string            `json:"mtime_utc"`
+	DetectedFormat    string            `json:"detected_format"`
+	EntropyBPB        float64           `json:"entropy_bits_per_byte"` // 0..8.0 (>7.4 = packed/encrypted/compressed)
+	MD5               string            `json:"md5"`
+	SHA1              string            `json:"sha1"`
+	SHA256            string            `json:"sha256"`
+	Metadata          []kvPair          `json:"-"`
+	MetaMap           map[string]string `json:"metadata,omitempty"`
+	EmbeddedURLs      []string          `json:"embedded_urls,omitempty"`
+	EmbeddedEmails    []string          `json:"embedded_emails,omitempty"`
+	EmbeddedIPs       []string          `json:"embedded_ips,omitempty"`
+	SecretAlerts      []string          `json:"secret_alerts,omitempty"`
+	Pivots            []string          `json:"pivots,omitempty"`
 }
 
 var (
@@ -260,6 +256,10 @@ func collectMachOSections(mf *macho.File) []string {
 }
 
 func InspectLocalFileForensics(pathStr string) (FileForensicReport, error) {
+	return InspectLocalFileContext(context.Background(), pathStr)
+}
+
+func InspectLocalFileContext(ctx context.Context, pathStr string) (FileForensicReport, error) {
 	cleanPath := paths.ExpandUserPath(strings.TrimSpace(pathStr))
 	fi, err := os.Stat(cleanPath)
 	if err != nil {
@@ -269,14 +269,20 @@ func InspectLocalFileForensics(pathStr string) (FileForensicReport, error) {
 		return FileForensicReport{}, fmt.Errorf("'%s' is a directory; specify a file path", cleanPath)
 	}
 
+	if !fi.Mode().IsRegular() {
+		return FileForensicReport{}, fmt.Errorf("expected a regular file")
+	}
 	f, err := os.Open(cleanPath)
 	if err != nil {
 		return FileForensicReport{}, err
 	}
 	defer f.Close()
+	fi, err = f.Stat()
+	if err != nil {
+		return FileForensicReport{}, err
+	}
 
-	// Stream hashes over up to 64 MiB for fast inspection without OOM
-	const maxRead = 64 << 20
+	// Hash the full file in bounded chunks. Only embedded strings use a prefix.
 	hMD5 := md5.New()
 	hSHA1 := sha1.New()
 	hSHA256 := sha256.New()
@@ -285,7 +291,10 @@ func InspectLocalFileForensics(pathStr string) (FileForensicReport, error) {
 
 	buf := make([]byte, 64*1024)
 	var totalRead int64
-	for totalRead < maxRead {
+	for {
+		if err := ctx.Err(); err != nil {
+			return FileForensicReport{}, err
+		}
 		n, rerr := f.Read(buf)
 		if n > 0 {
 			chunk := buf[:n]
@@ -300,11 +309,24 @@ func InspectLocalFileForensics(pathStr string) (FileForensicReport, error) {
 			}
 			totalRead += int64(n)
 		}
+		if rerr == io.EOF {
+			break
+		}
 		if rerr != nil {
+			return FileForensicReport{}, fmt.Errorf("read file: %w", rerr)
+		}
+		if totalRead > fi.Size() {
 			break
 		}
 	}
 
+	after, err := f.Stat()
+	if err != nil {
+		return FileForensicReport{}, err
+	}
+	if totalRead != fi.Size() || after.Size() != fi.Size() || !after.ModTime().Equal(fi.ModTime()) {
+		return FileForensicReport{}, fmt.Errorf("file changed while hashing, retry")
+	}
 	var ent float64
 	if totalRead > 0 {
 		for _, c := range byteFreq {
@@ -318,7 +340,7 @@ func InspectLocalFileForensics(pathStr string) (FileForensicReport, error) {
 
 	data := sampleBuf.Bytes()
 	rep := FileForensicReport{
-		FilePath:       cleanPath,
+		FilePath: cleanPath, StringSampleBytes: len(data),
 		FileName:       filepath.Base(cleanPath),
 		SizeBytes:      fi.Size(),
 		ModTimeUTC:     fi.ModTime().UTC().Format("2006-01-02 15:04:05 UTC"),
@@ -636,7 +658,7 @@ func RenderFileForensicReport(w io.Writer, rep FileForensicReport, noColor bool)
 		entNote,
 	))
 	head = append(head, "Format (Magic): "+st.BoldWhite(rep.DetectedFormat))
-	head = append(head, st.Muted("OPSEC Mode: 100% offline file forensics (to check hash in MalwareBazaar use pivot ioc:"+rep.SHA256[:16]+"…)"))
+	head = append(head, st.Muted("Offline analysis. For a separate online hash lookup, use ioc:"+rep.SHA256[:16]+"…"))
 
 	fmt.Fprintln(w)
 	printPanel(w, st, st.BoldWhite("FILE & METADATA FORENSICS (OFFLINE BINARY/DOC FORENSICS)"), head, width, st.Dim)
@@ -654,6 +676,9 @@ func RenderFileForensicReport(w io.Writer, rep FileForensicReport, noColor bool)
 		{Key: "MD5", Val: rep.MD5},
 		{Key: "SHA-1", Val: rep.SHA1},
 		{Key: "SHA-256", Val: st.BoldWhite(rep.SHA256)},
+	}
+	if int64(rep.StringSampleBytes) < rep.SizeBytes {
+		kv = append(kv, kvPair{Key: "Embedded string search", Val: "First 4 MiB only. Hashes cover the entire file."})
 	}
 	kv = append(kv, rep.Metadata...)
 	printKV(w, st, kv, 26, width)

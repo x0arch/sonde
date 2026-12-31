@@ -87,6 +87,13 @@ func RenderIPReport(w io.Writer, rep IPCheckReport, noColor bool, maxDomains int
 		metaLine += "  │  " + tgt.SelfTrace
 	}
 
+	if vrd.RiskUnavailable {
+		fmt.Fprintln(w)
+		printPanel(w, st, title, []string{st.BoldYellow(vrd.RiskLevel), vrd.Summary, st.Dim(metaLine)}, width, st.Yellow)
+		renderActivity(w, st, rep.Reputation.ThreatFeeds.Activity, keyW, width)
+		return
+	}
+
 	headerLines := []string{
 		fmt.Sprintf("%s %s  │  Trust: %s",
 			st.Badge(badge),
@@ -434,6 +441,9 @@ func RenderIPReport(w io.Writer, rep IPCheckReport, noColor bool, maxDomains int
 
 	// GreyNoise + StopForumSpam
 	gnStr := st.Green("not observed scanning")
+	if repSec.GreyNoise == nil {
+		gnStr = st.Dim("unavailable")
+	}
 	if gn := repSec.GreyNoise; gn != nil {
 		if gn.RIOT {
 			gnStr = st.BoldGreen("RIOT — trusted service (" + firstNonEmpty(gn.Name, "known good") + ")")
@@ -448,6 +458,9 @@ func RenderIPReport(w io.Writer, rep IPCheckReport, noColor bool, maxDomains int
 		}
 	}
 	sfsStr := st.Green("clean")
+	if repSec.StopForumSpam == nil {
+		sfsStr = st.Dim("unavailable")
+	}
 	if sfs := repSec.StopForumSpam; sfs != nil && sfs.Appears {
 		sfsStr = st.BoldRed(fmt.Sprintf("SPAM DB (%d incidents, %.1f%%, %s)", sfs.Frequency, sfs.Confidence, sfs.LastSeen))
 	}
@@ -455,12 +468,33 @@ func RenderIPReport(w io.Writer, rep IPCheckReport, noColor bool, maxDomains int
 
 	// Threat Feeds (IPsum, Spamhaus DROP, Feodo, CINS Army)
 	tf := repSec.ThreatFeeds
-	if len(tf.MatchedFeeds) > 0 {
-		repRows = append(repRows, kvPair{"Threat Intel Feeds (TI)", st.BoldRed("LISTED: ") + strings.Join(tf.MatchedFeeds, " │ ")})
-	} else {
-		repRows = append(repRows, kvPair{"Threat Intel Feeds (TI)", st.Green("Clean (IPsum 30+ feeds, Spamhaus DROP, Feodo C2, CINS Army — 0 hits)")})
+	var feedSummary string
+	switch {
+	case len(tf.MatchedFeeds) > 0:
+		feedSummary = st.BoldRed("LISTED: ") + strings.Join(tf.MatchedFeeds, " │ ")
+	case len(tf.Unavailable) == 0:
+		feedSummary = st.Green("No matches in IPsum, Spamhaus DROP, Feodo or CINS Army")
+	case len(tf.Unavailable) < 4:
+		feedSummary = st.Dim("No matches in available lists")
 	}
+	if len(tf.Unavailable) > 0 {
+		if feedSummary != "" {
+			feedSummary += "  ·  "
+		}
+		feedSummary += st.Dim("Unavailable: " + strings.Join(tf.Unavailable, ", "))
+	}
+	repRows = append(repRows, kvPair{"Threat Intel Feeds (TI)", feedSummary})
 
+	for _, date := range tf.Dates {
+		if !date.Old {
+			continue
+		}
+		info := "Last update " + date.LastUpdate
+		if date.LastEvent != "" {
+			info = "Last online date in the list " + date.LastEvent
+		}
+		repRows = append(repRows, kvPair{date.Source, st.Yellow("Old data") + "  ·  " + info})
+	}
 	// Tor Onionoo details if present
 	if tor := repSec.TorNode; tor != nil {
 		var tParts []string
@@ -497,6 +531,8 @@ func RenderIPReport(w io.Writer, rep IPCheckReport, noColor bool, maxDomains int
 			hits = append(hits, st.BoldRed(h.Label)+" ("+h.Note+")")
 		}
 		dnsblStr = st.BoldRed(fmt.Sprintf("BLACKLISTED (%d of %d): ", len(dnsbl.Listed), dnsbl.Checked)) + strings.Join(hits, "; ")
+	} else if dnsbl.Checked == 0 {
+		dnsblStr = st.Dim("Unavailable")
 	} else {
 		dnsblStr = st.BoldGreen(fmt.Sprintf("Clean (0 of %d DNSBL lists)", dnsbl.Checked))
 		if dnsbl.Skipped > 0 {
@@ -512,6 +548,7 @@ func RenderIPReport(w io.Writer, rep IPCheckReport, noColor bool, maxDomains int
 	}
 	repRows = append(repRows, kvPair{"Blacklists (12 DNSBL)", dnsblStr})
 	printKV(w, st, repRows, keyW, width)
+	renderActivity(w, st, tf.Activity, keyW, width)
 
 	// [05] DIRECT SERVER FINGERPRINT (PTR/FCrDNS, TLS X.509, HTTP, SSH, SHODAN)
 	printSectionHeader(w, st, "05", "Host Fingerprint: PTR/FCrDNS, TLS Certificate, HTTP/SSH & Shodan Ports", width)

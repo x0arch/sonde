@@ -76,6 +76,8 @@ type dropSubnet struct {
 type FeedCache struct {
 	mu sync.Mutex
 
+	ipsumUpdate, dropUpdate, feodoEvent time.Time
+
 	torLoaded bool
 	torSet    map[string]bool
 
@@ -112,7 +114,9 @@ func (fc *FeedCache) CheckTorExit(ctx context.Context, client *http.Client, ip s
 		for sc.Scan() {
 			ln := strings.TrimSpace(sc.Text())
 			if ln != "" && !strings.HasPrefix(ln, "#") {
-				set[ln] = true
+				if _, err := netip.ParseAddr(ln); err == nil {
+					set[ln] = true
+				}
 			}
 		}
 	}
@@ -137,11 +141,16 @@ func (fc *FeedCache) CheckIPsum(ctx context.Context, client *http.Client, ip str
 	fc.mu.Unlock()
 
 	st, body, _, err := netx.FetchBytes(ctx, client, "https://raw.githubusercontent.com/stamparm/ipsum/master/ipsum.txt", map[string]string{"User-Agent": netx.CurlUA}, 8<<20)
+	var updated time.Time
 	m := make(map[string]int)
 	if err == nil && st == 200 {
 		sc := bufio.NewScanner(bytes.NewReader(body))
 		for sc.Scan() {
 			ln := strings.TrimSpace(sc.Text())
+			if date, ok := strings.CutPrefix(ln, "# Last update:"); ok {
+				updated, _ = time.Parse(time.RFC1123Z, strings.TrimSpace(date))
+				continue
+			}
 			if ln == "" || strings.HasPrefix(ln, "#") {
 				continue
 			}
@@ -157,6 +166,7 @@ func (fc *FeedCache) CheckIPsum(ctx context.Context, client *http.Client, ip str
 	fc.mu.Lock()
 	if !fc.ipsumLoaded {
 		fc.ipsumMap = m
+		fc.ipsumUpdate = updated
 		fc.ipsumLoaded = true
 	}
 	c, ok := fc.ipsumMap[ip], len(fc.ipsumMap) > 0
@@ -183,11 +193,16 @@ func (fc *FeedCache) CheckSpamhausDROP(ctx context.Context, client *http.Client,
 		dropURL = "https://www.spamhaus.org/drop/dropv6.txt"
 	}
 	st, body, _, err := netx.FetchBytes(ctx, client, dropURL, map[string]string{"User-Agent": netx.CurlUA}, 2<<20)
+	var updated time.Time
 	var list []dropSubnet
 	if err == nil && st == 200 {
 		sc := bufio.NewScanner(bytes.NewReader(body))
 		for sc.Scan() {
 			ln := strings.TrimSpace(sc.Text())
+			if date, ok := strings.CutPrefix(ln, "; Last-Modified:"); ok {
+				updated, _ = http.ParseTime(strings.TrimSpace(date))
+				continue
+			}
 			if ln == "" || strings.HasPrefix(ln, ";") || strings.HasPrefix(ln, "#") {
 				continue
 			}
@@ -204,6 +219,7 @@ func (fc *FeedCache) CheckSpamhausDROP(ctx context.Context, client *http.Client,
 	fc.mu.Lock()
 	if !fc.dropLoaded {
 		fc.dropList = list
+		fc.dropUpdate = updated
 		fc.dropLoaded = true
 	}
 	curList := fc.dropList
@@ -229,12 +245,16 @@ func (fc *FeedCache) CheckFeodo(ctx context.Context, client *http.Client, ip str
 
 	var arr []feodoEntry
 	_, err := netx.FetchJSON(ctx, client, "https://feodotracker.abuse.ch/downloads/ipblocklist.json", map[string]string{"User-Agent": netx.CurlUA}, &arr, 200)
+	var latest time.Time
 	var m map[string]feodoEntry
 	if err == nil {
 		m = make(map[string]feodoEntry, len(arr))
 		for _, item := range arr {
 			if item.IPAddress != "" {
 				m[item.IPAddress] = item
+				if seen, err := time.Parse(time.DateOnly, item.LastSeen); err == nil && seen.After(latest) {
+					latest = seen
+				}
 			}
 		}
 	}
@@ -242,6 +262,7 @@ func (fc *FeedCache) CheckFeodo(ctx context.Context, client *http.Client, ip str
 	fc.mu.Lock()
 	if !fc.feodoLoaded {
 		fc.feodoMap = m
+		fc.feodoEvent = latest
 		fc.feodoLoaded = true
 	}
 	var e feodoEntry
@@ -270,7 +291,9 @@ func (fc *FeedCache) CheckCINSArmy(ctx context.Context, client *http.Client, ip 
 		for sc.Scan() {
 			ln := strings.TrimSpace(sc.Text())
 			if ln != "" && !strings.HasPrefix(ln, "#") {
-				set[ln] = true
+				if _, err := netip.ParseAddr(ln); err == nil {
+					set[ln] = true
+				}
 			}
 		}
 	}
@@ -631,7 +654,7 @@ func checkAllDNSBL(ctx context.Context, client *http.Client, addr netip.Addr) DN
 	return sum
 }
 
-func fetchPTRAndFCrDNS(ctx context.Context, client *http.Client, addr netip.Addr) (ptrs []string, fcrdns *bool, resolvedIPs []string) {
+func fetchPTRAndFCrDNS(ctx context.Context, client *http.Client, addr netip.Addr) (ptrs []string, fcrdns *bool, resolvedIPs []string, lookupErr error) {
 	ptrArpa, _ := netx.ReverseDNSName(addr)
 	seen := map[string]bool{}
 	res, err := netx.QueryDoH(ctx, client, ptrArpa, "PTR", nil)
@@ -648,7 +671,7 @@ func fetchPTRAndFCrDNS(ctx context.Context, client *http.Client, addr netip.Addr
 		}
 	}
 	if len(ptrs) == 0 {
-		return nil, nil, nil
+		return nil, nil, nil, err
 	}
 
 	// Verify Forward-Confirmed rDNS (FCrDNS) on primary PTR
@@ -660,7 +683,7 @@ func fetchPTRAndFCrDNS(ctx context.Context, client *http.Client, addr netip.Addr
 	}
 	fwd, ferr := netx.QueryDoH(ctx, client, ptrs[0], qtype, nil)
 	if ferr != nil || fwd == nil {
-		return ptrs, nil, nil
+		return ptrs, nil, nil, ferr
 	}
 	matched := false
 	seenIP := map[string]bool{}
@@ -680,7 +703,7 @@ func fetchPTRAndFCrDNS(ctx context.Context, client *http.Client, addr netip.Addr
 			}
 		}
 	}
-	return ptrs, &matched, resolvedIPs
+	return ptrs, &matched, resolvedIPs, nil
 }
 
 func fetchRapidDNS(ctx context.Context, client *http.Client, ip string) (*rawRapidDNS, error) {
@@ -1015,6 +1038,23 @@ func probeSSHBanner(ctx context.Context, ip string, proxy *ProxyConfig) string {
 	return ""
 }
 
+// Source timestamps are independent of when Sonde fetched the lists.
+func (fc *FeedCache) dates(now time.Time) []FeedDate {
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+	var dates []FeedDate
+	if len(fc.ipsumMap) > 0 && !fc.ipsumUpdate.IsZero() {
+		dates = append(dates, FeedDate{Source: "IPsum", LastUpdate: fc.ipsumUpdate.UTC().Format(time.RFC3339), Old: now.Sub(fc.ipsumUpdate) > 72*time.Hour})
+	}
+	if len(fc.dropList) > 0 && !fc.dropUpdate.IsZero() {
+		dates = append(dates, FeedDate{Source: "Spamhaus DROP", LastUpdate: fc.dropUpdate.UTC().Format(time.RFC3339), Old: now.Sub(fc.dropUpdate) > 7*24*time.Hour})
+	}
+	if !fc.feodoEvent.IsZero() {
+		dates = append(dates, FeedDate{Source: "Feodo", LastEvent: fc.feodoEvent.Format(time.DateOnly), Old: now.UTC().Truncate(24*time.Hour).Sub(fc.feodoEvent) > 30*24*time.Hour})
+	}
+	return dates
+}
+
 // CollectAllIntel runs all 25+ OSINT/BGP/Geo/Threat/DNSBL and direct probes for a single IP in parallel.
 func CollectAllIntel(
 	ctx context.Context,
@@ -1038,12 +1078,28 @@ func CollectAllIntel(
 	ip := addr.String()
 
 	var mu sync.Mutex
+	// Count completed checks, including optional enrichments only when attempted.
+	record := func(name string, failure string) {
+		mu.Lock()
+		defer mu.Unlock()
+		bundle.Queried++
+		if failure != "" {
+			bundle.Errors[name] = failure
+		}
+	}
 	recErr := func(name string, e error) {
 		if e != nil {
-			mu.Lock()
-			bundle.Errors[name] = e.Error()
-			mu.Unlock()
+			record(name, e.Error())
+			return
 		}
+		record(name, "")
+	}
+	recStatus := func(name string, ok bool) {
+		if ok {
+			record(name, "")
+			return
+		}
+		record(name, "unavailable")
 	}
 
 	var wg sync.WaitGroup
@@ -1160,7 +1216,9 @@ func CollectAllIntel(
 		mu.Lock()
 		bundle.AbuseIPDB = v
 		mu.Unlock()
-		recErr("abuseipdb", e)
+		if v != nil || e != nil {
+			recErr("abuseipdb", e)
+		}
 	})
 	spawn(func() {
 		hit, ok := feeds.CheckTorExit(ctx, client, ip)
@@ -1168,12 +1226,14 @@ func CollectAllIntel(
 		bundle.TorBulkHit = hit
 		bundle.TorBulkLoaded = ok
 		mu.Unlock()
+		recStatus("Tor", ok)
 	})
 	spawn(func() {
-		v, _ := fetchTorOnionoo(ctx, client, ip)
+		v, e := fetchTorOnionoo(ctx, client, ip)
 		mu.Lock()
 		bundle.Onionoo = v
 		mu.Unlock()
+		recErr("onionoo", e)
 	})
 	spawn(func() {
 		cnt, ok := feeds.CheckIPsum(ctx, client, ip)
@@ -1181,6 +1241,7 @@ func CollectAllIntel(
 		bundle.IPsumCount = cnt
 		bundle.IPsumLoaded = ok
 		mu.Unlock()
+		recStatus("IPsum", ok)
 	})
 	spawn(func() {
 		hit, cidr, sbl, ok := feeds.CheckSpamhausDROP(ctx, client, addr)
@@ -1190,6 +1251,7 @@ func CollectAllIntel(
 		bundle.DropSBL = sbl
 		bundle.DropLoaded = ok
 		mu.Unlock()
+		recStatus("Spamhaus DROP", ok)
 	})
 	spawn(func() {
 		hit, mw, st, ok := feeds.CheckFeodo(ctx, client, ip)
@@ -1199,27 +1261,39 @@ func CollectAllIntel(
 		bundle.FeodoStatus = st
 		bundle.FeodoLoaded = ok
 		mu.Unlock()
+		recStatus("Feodo", ok)
 	})
+	if addr.Is4() {
+		spawn(func() {
+			results := collectActivity(ctx, client, addr)
+			mu.Lock()
+			bundle.Activity = results
+			mu.Unlock()
+		})
+	}
 	spawn(func() {
 		hit, ok := feeds.CheckCINSArmy(ctx, client, ip)
 		mu.Lock()
 		bundle.CINSHit = hit
 		bundle.CINSLoaded = ok
 		mu.Unlock()
+		recStatus("CINS Army", ok)
 	})
 	spawn(func() {
 		sum := checkAllDNSBL(ctx, client, addr)
 		mu.Lock()
 		bundle.DNSBL = sum
 		mu.Unlock()
+		recStatus("DNSBL", sum.Checked > 0)
 	})
 	spawn(func() {
-		ptrs, ok, ips := fetchPTRAndFCrDNS(ctx, client, addr)
+		ptrs, ok, ips, e := fetchPTRAndFCrDNS(ctx, client, addr)
 		mu.Lock()
 		bundle.PTRs = ptrs
 		bundle.FCrDNSOk = ok
 		bundle.FCrDNSIP = ips
 		mu.Unlock()
+		recErr("ptr", e)
 	})
 	spawn(func() {
 		v, e := fetchRapidDNS(ctx, client, ip)
@@ -1249,12 +1323,14 @@ func CollectAllIntel(
 			mu.Lock()
 			bundle.TLSProbe = tp
 			mu.Unlock()
+			recStatus("tls", tp != nil && tp.Error == "")
 		})
 		spawn(func() {
 			hp := probeHTTPOnIP(ctx, ip, tlsPort, target.InputDomain, proxy, timeout)
 			mu.Lock()
 			bundle.HTTPProbe = hp
 			mu.Unlock()
+			recStatus("http", hp != nil && hp.Error == "")
 		})
 	}
 
@@ -1320,22 +1396,25 @@ func CollectAllIntel(
 			})
 		}
 		spawn2(func() {
-			v, _ := fetchPeeringDB(ctx, client, asn)
+			v, e := fetchPeeringDB(ctx, client, asn)
 			mu.Lock()
 			bundle.PeeringDB = v
 			mu.Unlock()
+			recErr("peeringdb", e)
 		})
 		spawn2(func() {
-			v, _ := fetchRIPENeighbours(ctx, client, asn)
+			v, e := fetchRIPENeighbours(ctx, client, asn)
 			mu.Lock()
 			bundle.RIPENeighbours = v
 			mu.Unlock()
+			recErr("ripestat-neighbours", e)
 		})
 		spawn2(func() {
-			v, _ := fetchCymruASN(ctx, client, asn)
+			v, e := fetchCymruASN(ctx, client, asn)
 			mu.Lock()
 			bundle.CymruASN = v
 			mu.Unlock()
+			recErr("cymru-asn", e)
 		})
 	}
 	if !passiveOnly && hasSSHInShodan {
@@ -1344,9 +1423,11 @@ func CollectAllIntel(
 			mu.Lock()
 			bundle.SSHBanner = banner
 			mu.Unlock()
+			recStatus("ssh", banner != "")
 		})
 	}
 
 	wg2.Wait()
+	bundle.FeedDates = feeds.dates(time.Now())
 	return bundle
 }

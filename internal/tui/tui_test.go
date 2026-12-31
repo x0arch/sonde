@@ -42,12 +42,12 @@ func TestParseRawBytesToKeys(t *testing.T) {
 func TestRenderEditablePromptAndRunningWidth(t *testing.T) {
 	st := termui.Styler{NoColor: true}
 
-	masked := renderEditablePrompt(st, "", []rune("secret"), 6, "", true, true)
+	masked := renderEditablePrompt(st, []rune("secret"), 6, 52, true, true)
 	if strings.Contains(masked, "secret") || !strings.Contains(masked, "••••••│") {
 		t.Fatalf("expected masked prompt with cursor, got %q", masked)
 	}
 
-	plain := renderEditablePrompt(st, "", []rune("abc"), 1, "", true, false)
+	plain := renderEditablePrompt(st, []rune("abc"), 1, 52, true, false)
 	if plain != "a│bc" {
 		t.Fatalf("plain prompt = %q, want 'a│bc'", plain)
 	}
@@ -64,6 +64,32 @@ func TestRenderEditablePromptAndRunningWidth(t *testing.T) {
 	for i, ln := range lines {
 		if w := termui.VisibleLen(ln); w > 52 {
 			t.Errorf("running line %d overflows width 52: len=%d (%q)", i, w, ln)
+		}
+	}
+}
+
+func TestPromptWindow(t *testing.T) {
+	st := termui.Styler{NoColor: true}
+	for _, tc := range []struct {
+		input         string
+		pos, width    int
+		focused, mask bool
+		want          string
+	}{
+		{"file.zip", 8, 9, true, false, "file.zip│"},
+		{"dir/file.zip", 12, 10, true, false, "…file.zip│"},
+		{"dir/file.zip", 0, 10, true, false, "│dir/file…"},
+		{"dir/file.zip", 6, 9, true, false, "…/fi│le.…"},
+		{"dir/file.zip", 0, 9, false, false, "…file.zip"},
+		{"путь/мой файл.zip", 99, 10, true, false, "…файл.zip│"},
+		{"путь/文件.zip", 99, 8, true, false, "…件.zip│"},
+		{"verylongsecret", 14, 6, true, true, "…••••│"},
+		{"", 0, 52, true, false, "│"},
+	} {
+		r := []rune(tc.input)
+		got := renderEditablePrompt(st, r, tc.pos, tc.width, tc.focused, tc.mask)
+		if got != tc.want || string(r) != tc.input {
+			t.Errorf("%q pos=%d width=%d: %q, want %q", tc.input, tc.pos, tc.width, got, tc.want)
 		}
 	}
 }

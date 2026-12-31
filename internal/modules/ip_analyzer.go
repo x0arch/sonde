@@ -172,13 +172,15 @@ func BuildIPReport(target ResolvedTarget, raw *RawIntelBundle, proxy *ProxyConfi
 	rdap := parseRDAPMap(raw.RDAP)
 
 	// --- Telemetry summary ---
-	queriedCount := 25
-	if raw.TLSProbe != nil {
-		queriedCount += 2
-	}
+	queriedCount := raw.Queried + len(raw.Activity)
 	var failedList []string
 	for k := range raw.Errors {
 		failedList = append(failedList, k)
+	}
+	for _, r := range raw.Activity {
+		if r.Status != "fresh" {
+			failedList = append(failedList, r.Source)
+		}
 	}
 	sort.Strings(failedList)
 	okCount := queriedCount - len(failedList)
@@ -853,6 +855,19 @@ func BuildIPReport(target ResolvedTarget, raw *RawIntelBundle, proxy *ProxyConfi
 	isVPNOrProxy := isTorExit || len(proxyDetectors) > 0 || vpnHostHint || vpnPortHint
 
 	// Threat feeds summary
+	var missing []string
+	if !raw.IPsumLoaded {
+		missing = append(missing, "IPsum")
+	}
+	if !raw.DropLoaded {
+		missing = append(missing, "Spamhaus DROP")
+	}
+	if !raw.FeodoLoaded {
+		missing = append(missing, "Feodo")
+	}
+	if !raw.CINSLoaded {
+		missing = append(missing, "CINS Army")
+	}
 	var matchedFeeds []string
 	if raw.IPsumCount > 0 {
 		matchedFeeds = append(matchedFeeds, fmt.Sprintf("IPsum (%d blocklists)", raw.IPsumCount))
@@ -894,6 +909,9 @@ func BuildIPReport(target ResolvedTarget, raw *RawIntelBundle, proxy *ProxyConfi
 			FeodoMalware:     raw.FeodoMalware,
 			FeodoStatus:      raw.FeodoStatus,
 			CINSArmyBadguy:   raw.CINSHit,
+			Dates:            raw.FeedDates,
+			Activity:         raw.Activity,
+			Unavailable:      missing,
 			MatchedFeeds:     matchedFeeds,
 		},
 		DNSBL: raw.DNSBL,
@@ -1108,8 +1126,13 @@ func BuildIPReport(target ResolvedTarget, raw *RawIntelBundle, proxy *ProxyConfi
 		score = 100
 	}
 
+	// Informational activity lists cannot establish a trust grade on their own.
+	if raw.Queried > 0 && len(raw.Errors) == raw.Queried {
+		rep.Verdict = VerdictSection{RiskUnavailable: true, TrustGrade: "N/A", RiskLevel: "Insufficient data", Summary: "All sources used for scoring were unavailable. Try again later."}
+		return rep
+	}
 	if len(reasons) == 0 {
-		reasons = append(reasons, "Clean profile: no negative flags found across 25+ checked antifraud, threat, scanner, and DNSBL databases")
+		reasons = append(reasons, "No risk indicators found in the available scoring data.")
 	}
 
 	var riskLevel, summary string
@@ -1126,6 +1149,15 @@ func BuildIPReport(target ResolvedTarget, raw *RawIntelBundle, proxy *ProxyConfi
 	default:
 		riskLevel = "HIGH RISK (Dirty / Blocked IP)"
 		summary = "IP is actively listed in proxy/Tor/spam/attack blacklists. High likelihood of hard blocks (HTTP 403 / Access Denied), endless CAPTCHAs, and signup bans."
+	}
+
+	if len(missing) > 0 || raw.DNSBL.Checked == 0 {
+		if score < 20 {
+			riskLevel = "LOW SCORE (partial data)"
+		}
+		if score < 45 {
+			summary = "Some blocklists were unavailable. The score reflects only the checks that completed."
+		}
 	}
 
 	// Website Visibility Matrix
@@ -1181,6 +1213,8 @@ func BuildIPReport(target ResolvedTarget, raw *RawIntelBundle, proxy *ProxyConfi
 		mailVis = fmt.Sprintf("SMTP blocked (IP listed in %d DNSBL blacklists)", len(raw.DNSBL.Listed))
 	case spamhausPBL:
 		mailVis = "In Spamhaus PBL (normal for residential/dynamic IPs, direct SMTP blocked by policy)"
+	case raw.DNSBL.Checked == 0:
+		mailVis = "DNSBL checks unavailable"
 	case !hasValidFCrDNS:
 		mailVis = "Clean in DNSBL, but missing valid PTR+FCrDNS (mail likely lands in spam without relay)"
 	default:

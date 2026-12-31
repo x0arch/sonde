@@ -458,7 +458,11 @@ func ExecuteModule(ctx context.Context, opts ExecutionOptions, prog *ui.Progress
 		}
 		rep := modules.BuildIPReport(res, bundle, opts.Proxy)
 		if prog != nil {
-			prog.DonePhase("score", fmt.Sprintf("risk %d/100 (%s)", rep.Verdict.RiskScore, rep.Verdict.TrustGrade))
+			if rep.Verdict.RiskUnavailable {
+				prog.DonePhase("score", rep.Verdict.RiskLevel)
+			} else {
+				prog.DonePhase("score", fmt.Sprintf("risk %d/100 (%s)", rep.Verdict.RiskScore, rep.Verdict.TrustGrade))
+			}
 		}
 		modules.RenderIPReport(&ansiBuf, rep, opts.NoColor, opts.MaxDomains)
 		modules.RenderIPReport(&plainBuf, rep, true, opts.MaxDomains)
@@ -626,7 +630,7 @@ func ExecuteModule(ctx context.Context, opts ExecutionOptions, prog *ui.Progress
 		if prog != nil {
 			prog.UpdatePhase("run", "offline header, metadata & string extraction")
 		}
-		rep, err := modules.InspectLocalFileForensics(target)
+		rep, err := modules.InspectLocalFileContext(ctx, target)
 		if err != nil {
 			return ExecutionResult{}, err
 		}

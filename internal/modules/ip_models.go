@@ -17,13 +17,14 @@ type IPCheckReport struct {
 }
 
 type VerdictSection struct {
-	RiskScore      int               `json:"risk_score"`
-	TrustGrade     string            `json:"trust_grade"`
-	RiskLevel      string            `json:"risk_level"`
-	UsageType      string            `json:"usage_type"`
-	Summary        string            `json:"summary"`
-	Reasons        []string          `json:"reasons"`
-	SiteVisibility VisibilityProfile `json:"site_visibility"`
+	RiskUnavailable bool              `json:"risk_unavailable,omitempty"`
+	RiskScore       int               `json:"risk_score"`
+	TrustGrade      string            `json:"trust_grade"`
+	RiskLevel       string            `json:"risk_level"`
+	UsageType       string            `json:"usage_type"`
+	Summary         string            `json:"summary"`
+	Reasons         []string          `json:"reasons"`
+	SiteVisibility  VisibilityProfile `json:"site_visibility"`
 }
 
 type VisibilityProfile struct {
@@ -223,16 +224,26 @@ type TorNodeDetails struct {
 	Platform            string   `json:"platform,omitempty"`
 }
 
+type FeedDate struct {
+	Source     string `json:"source"`
+	LastUpdate string `json:"last_update,omitempty"`
+	LastEvent  string `json:"last_event,omitempty"`
+	Old        bool   `json:"old"`
+}
+
 type ThreatFeedsInfo struct {
-	IPsumCount       int      `json:"ipsum_blacklist_count"`
-	SpamhausDROP     bool     `json:"spamhaus_drop"`
-	SpamhausDROPSBL  string   `json:"spamhaus_drop_sbl,omitempty"`
-	SpamhausDROPCIDR string   `json:"spamhaus_drop_cidr,omitempty"`
-	FeodoBotnetC2    bool     `json:"feodo_botnet_c2"`
-	FeodoMalware     string   `json:"feodo_malware,omitempty"`
-	FeodoStatus      string   `json:"feodo_status,omitempty"`
-	CINSArmyBadguy   bool     `json:"cins_army_malicious"`
-	MatchedFeeds     []string `json:"matched_feeds,omitempty"`
+	Dates            []FeedDate       `json:"dates,omitempty"`
+	Unavailable      []string         `json:"unavailable,omitempty"`
+	IPsumCount       int              `json:"ipsum_blacklist_count"`
+	SpamhausDROP     bool             `json:"spamhaus_drop"`
+	SpamhausDROPSBL  string           `json:"spamhaus_drop_sbl,omitempty"`
+	SpamhausDROPCIDR string           `json:"spamhaus_drop_cidr,omitempty"`
+	FeodoBotnetC2    bool             `json:"feodo_botnet_c2"`
+	FeodoMalware     string           `json:"feodo_malware,omitempty"`
+	FeodoStatus      string           `json:"feodo_status,omitempty"`
+	Activity         []ActivityResult `json:"activity,omitempty"`
+	CINSArmyBadguy   bool             `json:"cins_army_malicious"`
+	MatchedFeeds     []string         `json:"matched_feeds,omitempty"`
 }
 
 type DNSBLHit struct {
@@ -325,6 +336,8 @@ type SourcesSummary struct {
 
 // Raw collector container
 type RawIntelBundle struct {
+	FeedDates []FeedDate
+	Queried   int
 	StartedAt time.Time
 
 	IPAPI       *rawIPAPI
@@ -364,6 +377,7 @@ type RawIntelBundle struct {
 	FeodoLoaded  bool
 	CINSHit      bool
 	CINSLoaded   bool
+	Activity     []ActivityResult
 
 	DNSBL    DNSBLSummary
 	PTRs     []string
